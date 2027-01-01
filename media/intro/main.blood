@@ -4,12 +4,21 @@ namespace bloodshot.bloodlore
 
 priv const SERIF: u8 = 16u8
 priv const SANS: u8 = 17u8
-priv const SERIF_FILE: str = "/System/Library/Fonts/Supplemental/Bodoni 72.ttc#BodoniSvtyTwoITCTT-Bold"
+priv const SERIF_FILE: str = "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc#HiraMinProN-W6"
 priv const SANS_FILE: str = "/System/Library/Fonts/HelveticaNeue.ttc#HelveticaNeue-CondensedBold"
 /// The drip fills the height of the frame.
 priv const CENTRE: Place = Place { x: 480.0, y: 270.0, k: 1.6875 }
 
 priv const LINE_TRIS: u64 = 4096
+
+/// Squeezing a face thins its stems and leaves its hairlines alone. The stems get this much of the capitals' height back: a line is
+/// drawn `COATS` times, side by side across that distance.
+priv const WEIGHT: f32 = 0.018
+priv const COATS: u64 = 7
+/// Letters stand this far apart, in ems, so that the heavier stems come close and do not touch.
+priv const TRACKING: f32 = 0.012
+/// How far a line of the serif may be squeezed. Outside this its place in the manifest is the wrong shape for its words.
+priv const SQUEEZE: [f32; 2] = [0.58, 0.82]
 
 priv fn at(frame: u64) -> u64 { frame * 1_000_000_000 / FPS }
 
@@ -22,13 +31,27 @@ priv fn set(b: Block) -> bloodshot.DisplayLine needs { bloodshot.TextHost } fail
     let size_pt = b.cap / em
     // Shaped at its own size, and never past 320 points, where a long word would overrun its layer.
     let face = bloodshot.DisplayFace {
-        slot, size_pt, tracking_em: if b.face == 1 { 0.02 } else { 0.0 }, shape_scale: .Some(std.num.max<f32>(size_pt / 320.0, 1.0))
+        slot, size_pt, tracking_em: if b.face == 1 { 0.02 } else { TRACKING }, shape_scale: .Some(std.num.max<f32>(size_pt / 320.0, 1.0))
     }
-    // Bodoni's word space closes up under the squeeze, so the serif is set with two.
-    let text = if b.face == 1 { b.text.clone() } else { b.text.replace(" ", "  ") }
-    let free = bloodshot.DisplayLine.shape(text, face)?
+    let free = bloodshot.DisplayLine.shape(b.text, face)?
     if b.w <= 0.0 { return free }
-    bloodshot.DisplayLine.shape(text, bloodshot.DisplayFace { squeeze: b.w / (free.ink.ir - free.ink.il), ..face })?
+    let squeeze = (b.w - WEIGHT * b.cap) / (free.ink.ir - free.ink.il)
+    if squeeze < SQUEEZE[0] || squeeze > SQUEEZE[1] { fail bloodshot.err(.InvalidInput, "${b.text} is squeezed to $squeeze") }
+    bloodshot.DisplayLine.shape(b.text, bloodshot.DisplayFace { squeeze, ..face })?
+}
+
+/// One more coat of a line, `x` its left and `y` its baseline: the line's own outlines, put down without an entry in the text audit,
+/// which would read ink on the same ink as type nobody can see.
+priv fn coat(l: bloodshot.DisplayLine, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, x: f32, y: f32, ink: ui.Color) {
+    let across = l.up * l.face.squeeze
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+    for k in 0..l.layout.triangles.len() {
+        let t = l.layout.triangles[k]
+        let x0 = x + (l.layout.clusters[t.cluster.to_u64()].x - l.layout.clusters[0].x) * across
+        stage.tri(ui.engine.tri_solid(x0 + t.ax * across, y + t.ay * l.up, x0 + t.bx * across, y + t.by * l.up,
+            x0 + t.cx * across, y + t.cy * l.up, ink, 1.0, ui.engine.NO_CLIP, t.flags))
+    }
+    stage.layer_end(v)
 }
 
 pub struct Film {
@@ -58,17 +81,21 @@ priv fn Film.card(r: Film, shot: u64, age: u64, mut stage: bloodshot.Stage, mut 
         let ink = r.lines[i].ink
         let w = ink.ir - ink.il
         let left = b.x - ink.il - w * 0.5 * b.align.to_f32()
+        let ink_of = colour(b.ink)
         stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
-        r.lines[i].draw(mut stage, bloodshot.DisplaySpot { x: left, y: b.y + b.cap, align: 0.0, ink: colour(b.ink) })
+        r.lines[i].draw(mut stage, bloodshot.DisplaySpot { x: left, y: b.y + b.cap, align: 0.0, ink: ink_of })
         stage.layer_end(v)
+        if b.face == 0 {
+            for c in 1..COATS { coat(r.lines[i], mut stage, v, left + WEIGHT * b.cap * c.to_f32() / (COATS - 1).to_f32(), b.y + b.cap, ink_of) }
+        }
     }
 }
 
 impl bloodshot.Painter for Film {
     fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
         let f = sample.frame
-        // Full-size outlines overrun one upload of 4,096 triangles, so every line has a layer, and an upload, of its own.
-        stage.layered_tri_limit = .Some(LINE_TRIS * BLOCKS.len)
+        // Full-size outlines overrun one upload of 4,096 triangles, so every coat of a line has a layer, and an upload, of its own.
+        stage.layered_tri_limit = .Some(LINE_TRIS * BLOCKS.len * COATS)
         let style = v.style(ui.Style { bg: .Some(blend(GROUND, GROUND, 0.0)) })
         v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
             for i in 0..SHOTS.len {
@@ -82,7 +109,7 @@ impl bloodshot.Painter for Film {
 
 priv fn scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.Host, bloodshot.TextHost } fails { bloodshot.Error } {
     if !bloodshot.register_font_file(SERIF_FILE, SERIF) || !bloodshot.register_font_file(SANS_FILE, SANS) {
-        fail bloodshot.err(.Io, "Bodoni 72 Bold and Helvetica Neue Condensed Bold are macOS faces, and one is missing")
+        fail bloodshot.err(.Io, "Hiragino Mincho ProN W6 and Helvetica Neue Condensed Bold are macOS faces, and one is missing")
     }
     let cuts: Vec<u64> = []
     let holds: Vec<bloodshot.Span> = []
@@ -111,7 +138,7 @@ priv fn scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.Host, blo
         spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(FPS.to_u32()), shutter_deg: bloodshot.ShutterDeg(0u16), ..hd }
         rig: Film { lines: move lines, logo: logo()? }
         fonts: [
-            bloodshot.FontSpec { slot: SERIF, spec: "BodoniSvtyTwoITCTT-Bold" }
+            bloodshot.FontSpec { slot: SERIF, spec: "HiraMinProN-W6" }
             bloodshot.FontSpec { slot: SANS, spec: "HelveticaNeue-CondensedBold" }
         ]
         cuts, holds, audio: []

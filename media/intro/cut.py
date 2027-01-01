@@ -4,6 +4,7 @@
     python3 cut.py            write cut.blood
     python3 cut.py --check    fail if cut.blood is not what the manifest says
     python3 cut.py --shots    first frame, last frame and name of every shot, for the contact sheet
+    python3 cut.py --times    the same as JSON, with the frames on which things cut in, for score.py
 
 Distances are points of a 960 by 540 frame: two pixels each. `cap` is the height of the capitals and `y` their top. `w` is the
 width of the ink, and the film squeezes the line until it fits it. `at` is the frame of the shot on which a thing cuts in.
@@ -15,8 +16,11 @@ HERE = Path(__file__).resolve().parent
 INKS = {'cream': 0, 'red': 1}
 FACES = {'serif': 0, 'sans': 1}
 ALIGN = {'l': 0, 'c': 1, 'r': 2}
-LENGTH = (45, 55)
-STATEMENT = (2.5, 4.0)                  # seconds a statement card is up; the telemetry is longer and the flashes 3 to 4 frames
+LENGTH = (60, 75)                       # seconds, the whole film
+# Seconds on screen for each kind of card, by its line of the script. Everything not named here is a statement.
+STATEMENT = (3.5, 4.5)
+HOLDS = {3: (0.6, 0.8), 5: (5.5, 6.5), 7: (0.6, 0.8), 11: (2.8, 3.2)}
+LEAST = 0.4                             # seconds; nothing is up for less, and nothing cuts in sooner than this after the last thing
 
 man = json.loads((HERE / 'manifest.json').read_text())
 script = {int(n): t for n, t in re.findall(r'^(\d+)\. (.+)$', (HERE / 'SCRIPT.md').read_text(), re.M)}
@@ -30,7 +34,7 @@ def words(t):
     return ' '.join(re.sub(r' [/·] ', ' ', t).split())
 
 
-shots, type_, boxes, marks, said, f = [], [], [], [], {}, 0
+shots, type_, boxes, marks, said, cues, f = [], [], [], [], {}, [], 0
 for s in man['shots']:
     n = man['drip'] if s.get('drip') else s['frames']
     i = len(shots)
@@ -39,11 +43,13 @@ for s in man['shots']:
     if s.get('drip'):
         continue
     said.setdefault(s['script'], []).extend(t['t'] for t in s['type'])
-    flash = s['script'] in (3, 7)
-    if flash and not 3 <= n <= 4:
-        refuse(f"{s['id']}: a flash is 3 or 4 frames")
-    if not flash and s['script'] != 5 and not STATEMENT[0] <= n / man['fps'] <= STATEMENT[1]:
-        refuse(f"{s['id']}: {n / man['fps']:.2f} s is not a readable hold")
+    lo, hi = HOLDS.get(s['script'], STATEMENT)
+    if not lo <= n / man['fps'] <= hi:
+        refuse(f"{s['id']}: {n / man['fps']:.2f} s is outside {lo} to {hi}")
+    ins = sorted({t.get('at', 0) for k in ('type', 'boxes', 'bars') for t in s.get(k, [])} | {a for m in s.get('marks', []) for a in (*m['arms'], m['drop'])})
+    if any(b - a < LEAST * man['fps'] for a, b in zip(ins, ins[1:] + [n])):
+        refuse(f"{s['id']}: cuts at {ins} of {n} are closer than {LEAST} s")
+    cues.append((s['id'], f - n - s['black'], n, ins))
     for t in s['type']:
         type_.append((i, t['t'], FACES[t.get('face', 'serif')], ALIGN[t.get('align', 'l')], t['x'], t['y'], t.get('w', 0), t['cap'],
                       INKS[t.get('ink', 'cream')], t.get('at', 0)))
@@ -93,6 +99,9 @@ out = ''.join(out)
 if '--shots' in sys.argv:
     for name, a, b, _ in shots:
         print(a, b - 1, name)
+elif '--times' in sys.argv:
+    print(json.dumps({'fps': man['fps'], 'frames': f, 'drips': [a for _, a, _, d in shots if d],
+                      'cards': [{'id': i, 'first': a, 'frames': n, 'ins': c} for i, a, n, c in cues]}))
 elif '--check' in sys.argv:
     if (HERE / 'cut.blood').read_text() != out:
         refuse('cut.blood is stale: run cut.py')
