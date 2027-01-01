@@ -1,0 +1,103 @@
+namespace lore
+
+test "normalize_batch_path accepts clean relative paths and rejects unsafe ones" {
+    assert normalize_batch_path("frame.ppm")? == "frame.ppm"
+    assert normalize_batch_path("renders/shot01/frame_0001.ppm")? == "renders/shot01/frame_0001.ppm"
+    let bad: Vec<str> = [
+        "",
+        ".",
+        "..",
+        "/abs.bin",
+        "dir/",
+        "dir//file.bin",
+        "dir/./file.bin",
+        "dir/../file.bin",
+        "dir\\file.bin",
+        "bad\0name.bin",
+    ]
+    for p in bad {
+        let err: Option<Error> = try {
+            let _ = normalize_batch_path(p)?
+            .None
+        } catch { e => .Some(e) }
+        assert err is .Some(e) && e.kind == .InvalidArguments
+    }
+}
+
+test "split_batch_path splits directories and leaf names" {
+    let (d1, l1) = split_batch_path("file.bin")
+    assert d1.is_empty() && l1 == "file.bin"
+    let (d2, l2) = split_batch_path("a/b/c.bin")
+    assert d2 == ["a", "b"] && l2 == "c.bin"
+}
+
+test "validate_batch_inputs rejects empty, duplicate, overlapping, and reserved-mode batches" {
+    // Empty batch
+    let e1: Option<Error> = try {
+        let _ = validate_batch_inputs([], [])?
+        .None
+    } catch { e => .Some(e) }
+    assert e1 is .Some(e) && e.kind == .InvalidArguments
+
+    // Duplicate file
+    let e2: Option<Error> = try {
+        let _ = validate_batch_inputs([BatchFile.text("a.txt", "1"), BatchFile.text("a.txt", "2")], [])?
+        .None
+    } catch { e => .Some(e) }
+    assert e2 is .Some(e) && e.kind == .InvalidArguments
+
+    // Duplicate delete
+    let e3: Option<Error> = try {
+        let _ = validate_batch_inputs([], ["a.txt", "a.txt"])?
+        .None
+    } catch { e => .Some(e) }
+    assert e3 is .Some(e) && e.kind == .InvalidArguments
+
+    // Overlap between files and deletes
+    let e4: Option<Error> = try {
+        let _ = validate_batch_inputs([BatchFile.text("a.txt", "1")], ["a.txt"])?
+        .None
+    } catch { e => .Some(e) }
+    assert e4 is .Some(e) && e.kind == .InvalidArguments
+
+    // Reserved mode bits
+    let e5: Option<Error> = try {
+        let _ = validate_batch_inputs([BatchFile.of("a.txt", [1], 0x8000)], [])?
+        .None
+    } catch { e => .Some(e) }
+    assert e5 is .Some(e) && e.kind == .InvalidArguments
+
+    // Valid batch
+    let (cf, cd) = validate_batch_inputs([BatchFile.text("dir/a.txt", "1")], ["dir/old.txt"])?
+    assert cf == ["dir/a.txt"] && cd == ["dir/old.txt"]
+}
+
+test "BatchCommitResult.file finds committed entries by normalized path" {
+    let addr = ContentAddress { hash: [0xAB; 32], context: [0xCD; 16] }
+    let rev = Revision {
+        id: RevisionId.from_bytes([0x01; 32])?
+        number: 1
+        parents: []
+        branch_id: .None
+        metadata: Map.new()
+    }
+    let part = RepositoryId.from_bytes([0x02; 16])?
+    let res = BatchCommitResult {
+        revision: rev
+        partition: part
+        files: [
+            BatchFileResult {
+                path: "renders/frame.ppm"
+                size: 42
+                address: addr
+                node_id: Tree.NodeId { raw: 7 }
+                stored_locally: true
+                stored_remotely: false
+            }
+        ]
+        provenance: .None
+    }
+    assert res.file("renders/frame.ppm") is .Some(f) && f.size == 42 && f.address == addr
+    assert res.file("missing.ppm") is .None
+    assert res.file("../bad.ppm") is .None
+}

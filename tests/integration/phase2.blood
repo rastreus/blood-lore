@@ -1,0 +1,369 @@
+namespace integration
+
+priv fn make_phase2_provenance(output: str, scene: str, addr_extra: lore.ContentAddress, include_tree_extras: bool) -> lore.Provenance {
+    let extra = Map.new<str, lore.MetadataValue>()
+    extra.insert("renderer", .String("phase2-test"))
+    extra.insert("samples", .Number(32))
+    extra.insert("linear_srgb", .Bool(true))
+    extra.insert("lut", .Hash([0x6C; 32]))
+    extra.insert("ctx", .Context([0x3C; 16]))
+    if include_tree_extras {
+        extra.insert("thumb", .Binary([0, 1, 2, 128, 255]))
+        extra.insert("ref", .Address(addr_extra))
+    }
+    lore.Provenance {
+        output: output.clone()
+        generator: "phase2-suite"
+        generator_version: .Some("0.2.0")
+        project: .Some(scene.clone())
+        seed: .Some(2027)
+        settings: .Some("samples=32,mode=café,path=$scene")
+        inputs: [lore.ProvenanceInput.of(scene, ["scene", "primary"])]
+        extra
+    }
+}
+
+priv fn check_phase2(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let repo = make_repo(base, "repo-phase2")?
+    let payload_big = patterned_bytes(BIG_SIZE, 0xCAFEBABE)
+    let scene_bytes = std.bytes.of_str("scene world { seed = 2027 }\n")
+    let frame_v1 = std.bytes.of_str("frame-v1-bytes")
+    let frame_v2 = std.bytes.of_str("frame-v2-updated-bytes")
+    let dup_bytes = std.bytes.of_str("shared-dedup-content")
+    let empty_bytes: Vec<u8> = []
+    let extra_addr = lore.ContentAddress { hash: [0x91; 32], context: [0x92; 16] }
+
+    // 1. Upfront validation errors (before opening store/tree handles).
+    let bad_empty: Option<lore.Error> = try {
+        let _ = repo.commit_batch("empty", [])?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_empty is .Some(e) && e.kind == .InvalidArguments, "p2_empty_batch", "expected InvalidArguments")?
+
+    let bad_dup: Option<lore.Error> = try {
+        let _ = repo.commit_batch("dup", [lore.BatchFile.text("a.txt", "1"), lore.BatchFile.text("a.txt", "2")])?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_dup is .Some(e) && e.kind == .InvalidArguments, "p2_dup", "expected InvalidArguments")?
+
+    let bad_overlap: Option<lore.Error> = try {
+        let _ = repo.commit_batch("overlap", [lore.BatchFile.text("a.txt", "1")], lore.BatchOptions { deletes: ["a.txt"] })?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_overlap is .Some(e) && e.kind == .InvalidArguments, "p2_overlap", "expected InvalidArguments")?
+
+    let bad_path: Option<lore.Error> = try {
+        let _ = repo.commit_batch("escape", [lore.BatchFile.text("../escape.bin", "x")])?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_path is .Some(e) && e.kind == .InvalidArguments, "p2_bad_path", "expected InvalidArguments")?
+
+    let bad_mode: Option<lore.Error> = try {
+        let _ = repo.commit_batch("mode", [lore.BatchFile.of("a.bin", [1], 0x8000)])?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_mode is .Some(e) && e.kind == .InvalidArguments, "p2_bad_mode", "expected InvalidArguments")?
+
+    // 2. Multi-file in-memory batch commit on an EMPTY repository (nested dirs, 0-byte, dup, 4 MiB).
+    let prov1 = make_phase2_provenance("renders/shot01/frame.bin", "scenes/world.scene", extra_addr, true)
+    let b1 = repo.commit_batch(
+        "Batch rev 1",
+        [
+            lore.BatchFile.of("scenes/world.scene", scene_bytes),
+            lore.BatchFile.of("renders/shot01/frame.bin", frame_v1),
+            lore.BatchFile.of("renders/shot01/empty.bin", empty_bytes),
+            lore.BatchFile.of("renders/shot01/dup_a.bin", dup_bytes),
+            lore.BatchFile.of("renders/shot01/dup_b.bin", dup_bytes),
+            lore.BatchFile.of("renders/shot01/big.bin", payload_big),
+        ],
+        lore.BatchOptions {
+            base: .Empty
+            provenance: .Some(prov1)
+        },
+    )?
+    expect(b1.revision.number == 1 && b1.files.len() == 6, "p2_b1_rev", "expected rev 1 with 6 files")?
+    expect(!std.sys.Fs.exists("${repo.path}/renders/shot01/big.bin")?, "p2_b1_no_checkout", "big.bin leaked into working tree")?
+    let .Some(final_p1) = b1.provenance else { fail TestFailed { name: "p2_b1_prov", why: "missing finalized provenance" } }
+    let .Some(frame1_res) = b1.file("renders/shot01/frame.bin") else { fail TestFailed { name: "p2_b1_frame", why: "missing frame result" } }
+    let .Some(scene1_res) = b1.file("scenes/world.scene") else { fail TestFailed { name: "p2_b1_scene", why: "missing scene result" } }
+    let .Some(big1_res) = b1.file("renders/shot01/big.bin") else { fail TestFailed { name: "p2_b1_big", why: "missing big result" } }
+    let .Some(empty1_res) = b1.file("renders/shot01/empty.bin") else { fail TestFailed { name: "p2_b1_empty", why: "missing empty result" } }
+    expect(final_p1.output_hash == .Some(frame1_res.address.hash), "p2_b1_out_hash", "output_hash not filled")?
+    expect(final_p1.output_address == .Some(frame1_res.address), "p2_b1_out_addr", "output_address not filled")?
+    expect(final_p1.inputs[0].address == .Some(scene1_res.address), "p2_b1_inp_addr", "input address not filled")?
+
+    // Original ContentStore.put addresses must match exact store entries.
+    let big_entries = repo.store_entries(big1_res.address)?
+    expect(!big_entries.is_empty() && big_entries[0].found == .Address, "p2_exact_addr", "expected exact .Address match for put address")?
+    let empty_entries = repo.store_entries(empty1_res.address)?
+    std.sys.Stdio.write_out("     note: 0-byte store.put -> addr=${empty1_res.address} entries=${empty_entries.len()}\n")?
+
+    let s1 = lore.RevisionSpecifier.id(b1.revision.id)
+    expect(repo.read_file("scenes/world.scene", .Some(s1.clone()))? == scene_bytes, "p2_r1_scene", "scene bytes mismatch")?
+    expect(repo.read_file("renders/shot01/frame.bin", .Some(s1.clone()))? == frame_v1, "p2_r1_frame", "frame bytes mismatch")?
+    expect(repo.read_file("renders/shot01/empty.bin", .Some(s1.clone()))? == empty_bytes, "p2_r1_empty", "empty bytes mismatch")?
+    expect(repo.read_file("renders/shot01/dup_a.bin", .Some(s1.clone()))? == dup_bytes, "p2_r1_dupa", "dup_a bytes mismatch")?
+    expect(repo.read_file("renders/shot01/dup_b.bin", .Some(s1.clone()))? == dup_bytes, "p2_r1_dupb", "dup_b bytes mismatch")?
+    expect(repo.read_file("renders/shot01/big.bin", .Some(s1.clone()))? == payload_big, "p2_r1_big", "4 MiB bytes mismatch")?
+    expect(repo.revision_provenance(.Some(s1.clone()))? == .Some(final_p1.clone()), "p2_r1_prov", "rev 1 provenance round-trip mismatch")?
+
+    // Probe: calling add_file_dependencies directly after an unsynced in-memory commit_batch.
+    let dep_probe = try {
+        repo.add_file_dependencies("renders/shot01/frame.bin", [.{ path: "scenes/world.scene", tags: ["scene"] }])?
+        "succeeded"
+    } catch {
+        lore.Error { code, kind, message, .. } => "code $code ($kind): $message"
+    }
+    std.sys.Stdio.write_out("     note: add_file_dependencies after unsynced commit_batch -> $dep_probe\n")?
+
+    // 3. Consecutive second in-memory batch commit (base: .Current, NO sync_checkout).
+    let extra_bytes = std.bytes.of_str("extra-pass")
+    let b2 = repo.commit_batch(
+        "Batch rev 2",
+        [
+            lore.BatchFile.of("renders/shot01/frame.bin", frame_v2),
+            lore.BatchFile.of("renders/shot01/extra.bin", extra_bytes),
+        ],
+        lore.BatchOptions {
+            base: .Current
+            deletes: ["renders/shot01/dup_b.bin"]
+        },
+    )?
+    expect(b2.revision.number == 2 && b2.revision.parents == [b1.revision.id], "p2_b2_rev", "expected rev 2 chained on rev 1")?
+    let s2 = lore.RevisionSpecifier.id(b2.revision.id)
+    expect(repo.read_file("renders/shot01/frame.bin", .Some(s2.clone()))? == frame_v2, "p2_r2_frame", "r2 frame mismatch")?
+    expect(repo.read_file("renders/shot01/extra.bin", .Some(s2.clone()))? == extra_bytes, "p2_r2_extra", "r2 extra mismatch")?
+    expect(repo.read_file("renders/shot01/frame.bin", .Some(s1.clone()))? == frame_v1, "p2_r1_frame_intact", "r1 frame changed")?
+    expect(repo.tree_node("renders/shot01/dup_b.bin", .Some(s2.clone()))? is .None, "p2_r2_deleted", "dup_b.bin survived delete")?
+    expect(repo.tree_node("renders/shot01/dup_b.bin", .Some(s1.clone()))? is .Some(_), "p2_r1_dupb_intact", "dup_b.bin vanished from r1")?
+    expect(repo.revision_provenance(.Some(s2.clone()))? is .None, "p2_r2_no_prov", "r1 provenance leaked to r2")?
+    expect(repo.revision_provenance(.Some(s1.clone()))? == .Some(final_p1.clone()), "p2_r1_prov_intact", "r1 provenance lost")?
+
+    // 4. Failed batch writes close handles cleanly; subsequent commit succeeds.
+    let del_miss: Option<lore.Error> = try {
+        let _ = repo.commit_batch("bad del", [], lore.BatchOptions { deletes: ["does/not/exist.bin"] })?
+        .None
+    } catch { e => .Some(e) }
+    expect(del_miss is .Some(e) && e.kind == .NodeNotFound, "p2_del_miss", "expected NodeNotFound")?
+    let over_dir: Option<lore.Error> = try {
+        let _ = repo.commit_batch("over dir", [lore.BatchFile.text("renders/shot01", "oops")])?
+        .None
+    } catch { e => .Some(e) }
+    expect(over_dir is .Some(e) && e.kind == .InvalidArguments, "p2_over_dir", "expected InvalidArguments")?
+
+    // 5. Explicit branch + explicit base revision + explicit partition.
+    let _ = repo.sync(lore.SyncOptions { revision: .Some(s2.clone()) })?
+    let _ = repo.create_branch("lookdev")?
+    // Lore 0.16.0 refuses setting a branch whose branch point differs from the loaded base revision.
+    let bad_branch_pt: Option<lore.Error> = try {
+        let _ = repo.commit_batch(
+            "Wrong branch point",
+            [lore.BatchFile.text("renders/lookdev/bad.txt", "nope")],
+            lore.BatchOptions {
+                base: .Revision(s1.clone())
+                branch: .Some("lookdev")
+            },
+        )?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_branch_pt is .Some(e) && e.code == 3 && e.kind == .InvalidArguments, "p2_bad_branch_pt", "expected InvalidArguments for mismatched branch point")?
+    let lookdev_rev = repo.commit_batch(
+        "Lookdev from rev 2",
+        [lore.BatchFile.text("renders/lookdev/note.txt", "warm")],
+        lore.BatchOptions {
+            base: .Revision(s2.clone())
+            branch: .Some("lookdev")
+            partition: .Some(repo.id)
+        },
+    )?
+    expect(lookdev_rev.revision.parents == [b2.revision.id], "p2_lookdev_parent", "expected lookdev parent == r2")?
+    expect(repo.read_file("renders/lookdev/note.txt", .Some(lore.RevisionSpecifier.id(lookdev_rev.revision.id)))? == std.bytes.of_str("warm"), "p2_lookdev_bytes", "lookdev bytes mismatch")?
+
+    // 6. Staged provenance + native Lore dependency graph + absent provenance returns None.
+    let srepo = make_repo(base, "repo-phase2-staged")?
+    std.sys.Fs.make_dir_all("${srepo.path}/scenes")?
+    std.sys.Fs.make_dir_all("${srepo.path}/renders")?
+    std.sys.write_text("${srepo.path}/scenes/world.scene", "plain")?
+    let _ = srepo.stage(["scenes/world.scene"])?
+    let plain_rev = srepo.commit("Plain commit")?
+    expect(srepo.revision_provenance(.Some(lore.RevisionSpecifier.id(plain_rev.id)))? is .None, "p2_plain_rev_prov", "expected None")?
+    expect(srepo.file_provenance("scenes/world.scene", .Some(lore.RevisionSpecifier.id(plain_rev.id)))? is .None, "p2_plain_file_prov", "expected None")?
+
+    std.sys.Fs.write("${srepo.path}/renders/frame.bin", frame_v1)?
+    let _ = srepo.stage(["renders/frame.bin"])?
+    let sp = make_phase2_provenance("renders/frame.bin", "scenes/world.scene", extra_addr, false)
+    srepo.stage_provenance(sp)?
+    let staged_rev = srepo.commit("Staged provenance")?
+    let ss = lore.RevisionSpecifier.id(staged_rev.id)
+    expect(srepo.file_provenance("renders/frame.bin", .Some(ss.clone()))? == .Some(sp.clone()), "p2_staged_file_prov", "staged file provenance mismatch")?
+    expect(srepo.revision_provenance(.Some(ss.clone()))? == .Some(sp.clone()), "p2_staged_rev_prov", "staged rev provenance mismatch")?
+    let deps = srepo.file_dependencies(["renders/frame.bin"], lore.DependencyOptions { revision: .Some(ss.clone()) })?
+    expect(deps.len() == 1 && deps[0].path == "scenes/world.scene" && deps[0].tags == ["primary", "scene"], "p2_staged_deps", "unexpected deps")?
+    let rev_deps = srepo.file_dependencies(["scenes/world.scene"], lore.DependencyOptions { revision: .Some(ss), reverse: true })?
+    expect(rev_deps.len() == 1 && rev_deps[0].path == "renders/frame.bin", "p2_staged_rev_deps", "unexpected reverse deps")?
+    pass("Phase 2 offline: batch commits, empty/dup/4 MiB, recovery, branch/base, provenance & deps")?
+}
+
+priv fn check_server_phase2(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let config = lore.Repository.Config { identity: .Some(WHO), offline: false }
+    let extra_addr = lore.ContentAddress { hash: [0x51; 32], context: [0x52; 16] }
+
+    // A. In-memory batch commits with provenance (including .Binary & .Address extras) across push + clone.
+    let batch_url = "$remote/phase2-batch"
+    std.sys.Fs.make_dir_all("$base/p2-batch-src")?
+    let src = lore.Repository.create("$base/p2-batch-src", lore.Repository.CreateOptions {
+        name: batch_url.clone()
+        config: config.clone()
+    })?
+    let scene_bytes = std.bytes.of_str("scene orbit { seed = 2027 }\n")
+    let frame_v1 = patterned_bytes(200000, 0x20270001)
+    let frame_v2 = patterned_bytes(200000, 0x20270002)
+
+    // Probe Lore 0.16.0: a revision carrying a native .Address that does not exist in the store
+    // fails on push with AddressNotFound (80) because push loads referenced fragment payloads.
+    let bad_addr_url = "$remote/phase2-dangling-addr"
+    std.sys.Fs.make_dir_all("$base/p2-dangling-src")?
+    let dsrc = lore.Repository.create("$base/p2-dangling-src", lore.Repository.CreateOptions {
+        name: bad_addr_url
+        config: config.clone()
+    })?
+    let dangling_prov = make_phase2_provenance("renders/frame.bin", "scenes/orbit.scene", extra_addr, true)
+    let _ = dsrc.commit_batch(
+        "Dangling address metadata",
+        [
+            lore.BatchFile.of("scenes/orbit.scene", scene_bytes),
+            lore.BatchFile.of("renders/frame.bin", frame_v1),
+        ],
+        lore.BatchOptions {
+            base: .Empty
+            provenance: .Some(dangling_prov)
+            sync_checkout: true
+        },
+    )?
+    let dangling_push: Option<lore.Error> = try {
+        let _ = dsrc.push()?
+        .None
+    } catch { e => .Some(e) }
+    match dangling_push {
+        .Some(e) => {
+            expect(e.code == 80 && e.kind == .AddressNotFound, "p2s_dangling_addr", "expected AddressNotFound (80), got ${e.code} (${e.kind}): ${e.message}")?
+            std.sys.Stdio.write_out("     note: push with unstored native .Address metadata -> code ${e.code} (${e.kind}): ${e.message}\n")?
+        }
+        .None => fail TestFailed { name: "p2s_dangling_addr", why: "push with unstored .Address unexpectedly succeeded" }
+    }
+
+    // Valid push: real stored addresses (auto-filled output_address & input address) + .Binary extra.
+    let prov1 = make_phase2_provenance("renders/frame.bin", "scenes/orbit.scene", extra_addr, false)
+    prov1.extra.insert("thumb", .Binary([0, 1, 2, 128, 255]))
+    let b1 = src.commit_batch(
+        "In-memory render 1",
+        [
+            lore.BatchFile.of("scenes/orbit.scene", scene_bytes),
+            lore.BatchFile.of("renders/frame.bin", frame_v1),
+        ],
+        lore.BatchOptions {
+            base: .Empty
+            provenance: .Some(prov1)
+            sync_checkout: true
+        },
+    )?
+    let .Some(final_p1) = b1.provenance else { fail TestFailed { name: "p2s_p1", why: "missing p1" } }
+    let .Some(frame1_res) = b1.file("renders/frame.bin") else { fail TestFailed { name: "p2s_f1", why: "missing frame1" } }
+    let push1 = src.push()?
+    expect(!push1.was_already_pushed && push1.revision == .Some(b1.revision.id), "p2s_push1", "push1 did not send b1")?
+
+    // Second revision includes a real stored native .Address in extra["ref"] pointing to rev 1's frame.
+    let prov2 = make_phase2_provenance("renders/frame.bin", "scenes/orbit.scene", frame1_res.address, true)
+    prov2.source_revision = .Some(b1.revision.id)
+    let b2 = src.commit_batch(
+        "In-memory render 2",
+        [lore.BatchFile.of("renders/frame.bin", frame_v2)],
+        lore.BatchOptions {
+            base: .Current
+            provenance: .Some(prov2)
+            sync_checkout: true
+        },
+    )?
+    let .Some(final_p2) = b2.provenance else { fail TestFailed { name: "p2s_p2", why: "missing p2" } }
+    let push2 = src.push()?
+    expect(!push2.was_already_pushed && push2.revision == .Some(b2.revision.id), "p2s_push2", "push2 did not send b2")?
+
+    let clone = lore.Repository.clone_from(batch_url, "$base/p2-batch-clone", lore.Repository.CloneOptions { config: config.clone() })?
+    let s1 = lore.RevisionSpecifier.id(b1.revision.id)
+    let s2 = lore.RevisionSpecifier.id(b2.revision.id)
+    expect(clone.revision_provenance(.Some(s1.clone()))? == .Some(final_p1.clone()), "p2s_clone_p1", "rev 1 provenance lost across push/clone")?
+    expect(clone.revision_provenance(.Some(s2.clone()))? == .Some(final_p2.clone()), "p2s_clone_p2", "rev 2 provenance lost across push/clone")?
+
+    // Read both revisions back from clone using a remote-backed ContentStore (Slice 5 clone rule).
+    let rstore = clone.open_store(lore.ContentStore.OpenOptions { remote: .Some(remote.clone()) })?
+    let r_err: Option<str> = try {
+        let t1 = rstore.load_tree(.Some(s1))?
+        let t1_err: Option<str> = try {
+            let .Some(n_scene) = t1.lookup("scenes/orbit.scene")? else { fail TestFailed { name: "p2s_t1_scene", why: "missing" } }
+            let .Some(n_frame) = t1.lookup("renders/frame.bin")? else { fail TestFailed { name: "p2s_t1_frame", why: "missing" } }
+            let .Some(a_scene) = n_scene.address else { fail TestFailed { name: "p2s_t1_sa", why: "no addr" } }
+            let .Some(a_frame) = n_frame.address else { fail TestFailed { name: "p2s_t1_fa", why: "no addr" } }
+            expect(rstore.get(a_scene, clone.id)? == scene_bytes, "p2s_r1_scene", "scene bytes mismatch on clone")?
+            expect(rstore.get(a_frame, clone.id)? == frame_v1, "p2s_r1_frame", "frame v1 bytes mismatch on clone")?
+            .None
+        } catch {
+            lore.Error { code, message, .. } => .Some("lore $code: $message")
+            TestFailed { name, why } => .Some("$name: $why")
+        }
+        lore.Tree.close_quiet(move t1)
+        if move t1_err is .Some(w) { return fail TestFailed { name: "p2s_t1", why: w } }
+
+        let t2 = rstore.load_tree(.Some(s2))?
+        let t2_err: Option<str> = try {
+            let .Some(n_frame2) = t2.lookup("renders/frame.bin")? else { fail TestFailed { name: "p2s_t2_frame", why: "missing" } }
+            let .Some(a_frame2) = n_frame2.address else { fail TestFailed { name: "p2s_t2_fa", why: "no addr" } }
+            expect(rstore.get(a_frame2, clone.id)? == frame_v2, "p2s_r2_frame", "frame v2 bytes mismatch on clone")?
+            .None
+        } catch {
+            lore.Error { code, message, .. } => .Some("lore $code: $message")
+            TestFailed { name, why } => .Some("$name: $why")
+        }
+        lore.Tree.close_quiet(move t2)
+        t2_err
+    } catch {
+        lore.Error { code, message, .. } => .Some("lore $code: $message")
+        TestFailed { name, why } => .Some("$name: $why")
+    }
+    lore.ContentStore.close_quiet(move rstore)
+    if move r_err is .Some(w) { fail TestFailed { name: "p2s_remote_read", why: w } }
+
+    // B. Staged provenance + native Lore dependencies across push + fresh clone.
+    let staged_url = "$remote/phase2-staged"
+    std.sys.Fs.make_dir_all("$base/p2-staged-src/scenes")?
+    std.sys.Fs.make_dir_all("$base/p2-staged-src/renders")?
+    let ssrc = lore.Repository.create("$base/p2-staged-src", lore.Repository.CreateOptions {
+        name: staged_url.clone()
+        config: config.clone()
+    })?
+    std.sys.Fs.write("${ssrc.path}/scenes/orbit.scene", scene_bytes)?
+    std.sys.Fs.write("${ssrc.path}/renders/frame.bin", frame_v1)?
+    let _ = ssrc.stage(["scenes/orbit.scene", "renders/frame.bin"])?
+    let sp = make_phase2_provenance("renders/frame.bin", "scenes/orbit.scene", extra_addr, false)
+    sp.output_hash = .Some([0xAB; 32])
+    sp.output_address = .Some(extra_addr)
+    sp.source_revision = .Some(b1.revision.id)
+    sp.inputs[0].address = .Some(lore.ContentAddress { hash: [0xCD; 32], context: [0xEF; 16] })
+    sp.inputs[0].revision = .Some(b1.revision.id)
+    ssrc.stage_provenance(sp)?
+    let sr = ssrc.commit("Staged provenance round-trip")?
+    let _ = ssrc.push()?
+
+    let sclone = lore.Repository.clone_from(staged_url, "$base/p2-staged-clone", lore.Repository.CloneOptions { config })?
+    let sspec = lore.RevisionSpecifier.id(sr.id)
+    expect(sclone.file_provenance("renders/frame.bin", .Some(sspec.clone()))? == .Some(sp.clone()), "p2s_staged_file", "staged file provenance lost across clone")?
+    expect(sclone.revision_provenance(.Some(sspec.clone()))? == .Some(sp), "p2s_staged_rev", "staged rev provenance lost across clone")?
+    let sdeps = sclone.file_dependencies(["renders/frame.bin"], lore.DependencyOptions { revision: .Some(sspec.clone()) })?
+    expect(sdeps.len() == 1 && sdeps[0].path == "scenes/orbit.scene" && sdeps[0].tags == ["primary", "scene"], "p2s_staged_deps", "deps lost across clone")?
+    let srdeps = sclone.file_dependencies(["scenes/orbit.scene"], lore.DependencyOptions { revision: .Some(sspec), reverse: true })?
+    expect(srdeps.len() == 1 && srdeps[0].path == "renders/frame.bin", "p2s_staged_rdeps", "reverse deps lost across clone")?
+    pass("Phase 2 server round-trip: batch + staged provenance and dependencies survived push & clone")?
+}

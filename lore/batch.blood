@@ -1,0 +1,468 @@
+/// High-level in-memory batch commits over `ContentStore.put` and `Tree`.
+///
+/// Writes bytes held directly in memory into a single Lore revision without touching the working
+/// directory. Linear `ContentStore` and `Tree` handles are closed on every exit path, and
+/// callers receive the committed `Revision` alongside the exact original stored addresses.
+///
+/// Because Lore 0.16.0's `lore_revision_tree_*` API carries revision-level metadata only (no
+/// per-node metadata setter and no tree-level `file_dependency_add`), `BatchOptions.provenance`
+/// is written as typed revision metadata (with native `.Address` and optional `.Binary` values).
+/// Use `Repository.stage_provenance` on a staged working tree when you need per-file metadata
+/// and native Lore dependency-graph edges.
+namespace lore
+
+/// A single in-memory file payload to commit via `Repository.commit_batch`.
+@derive(Eq)
+pub struct BatchFile {
+    pub path: str
+    pub bytes: Vec<u8>
+    pub mode: u16 = 0
+}
+
+pub fn BatchFile.of(path: str, bytes: Vec<u8>, mode: u16 = 0) -> BatchFile {
+    BatchFile { path: path.clone(), bytes: bytes.clone(), mode }
+}
+
+pub fn BatchFile.text(path: str, content: str, mode: u16 = 0) -> BatchFile {
+    BatchFile { path: path.clone(), bytes: std.bytes.of_str(content), mode }
+}
+
+/// Which revision tree `Repository.commit_batch` starts from.
+@derive(Eq)
+pub enum BatchBase {
+    /// Start from the target branch's live tip (or an empty tree if the branch has no commits yet).
+    Current,
+    /// Start from an empty tree (for an initial commit on an empty branch).
+    Empty,
+    /// Start from an explicit revision specifier.
+    Revision(RevisionSpecifier),
+}
+
+/// Options controlling `Repository.commit_batch`.
+@derive(Eq)
+pub struct BatchOptions {
+    pub base: BatchBase = .Current
+    pub branch: Option<str> = .None
+    pub partition: Option<RepositoryId> = .None
+    pub metadata: Map<str, MetadataValue> = Map.new()
+    pub provenance: Option<Provenance> = .None
+    pub put_options: ContentStore.PutOptions = ContentStore.PutOptions {}
+    pub store_options: ContentStore.OpenOptions = ContentStore.OpenOptions {}
+    pub remote_write: bool = false
+    pub second_parent: Option<RevisionId> = .None
+    /// When `true`, syncs the working directory to the newly committed revision after committing.
+    /// Leave `false` (default) to keep the working directory untouched.
+    pub sync_checkout: bool = false
+    pub deletes: Vec<str> = []
+}
+
+/// Outcome for one file committed by `Repository.commit_batch`.
+@derive(Eq)
+pub struct BatchFileResult {
+    pub path: str
+    pub size: u64
+    /// The exact address returned by `ContentStore.put` (preserving the original context).
+    pub address: ContentAddress
+    pub node_id: Tree.NodeId
+    pub stored_locally: bool
+    pub stored_remotely: bool
+}
+
+/// Summary returned by `Repository.commit_batch`.
+@derive(Eq)
+pub struct BatchCommitResult {
+    pub revision: Revision
+    pub partition: RepositoryId
+    pub files: Vec<BatchFileResult>
+    pub provenance: Option<Provenance>
+}
+
+pub fn BatchCommitResult.file(result: BatchCommitResult, path: str) -> Option<BatchFileResult> {
+    let clean = normalize_batch_path(path) catch { Error { .. } => return .None }
+    for f in result.files {
+        if f.path == clean {
+            return .Some(f.clone())
+        }
+    }
+    .None
+}
+
+/// Validates and returns a normalized forward-slash repository-relative path for a batch entry.
+///
+/// Rejects empty strings, leading/trailing slashes, backslashes, NUL bytes, and empty, `.`, or
+/// `..` segments.
+pub fn normalize_batch_path(path: str) -> str fails { Error } {
+    if path.is_empty() {
+        fail invalid_arguments("batch path must not be empty")
+    }
+    if path.starts_with("/") || path.ends_with("/") {
+        fail invalid_arguments("batch path must be relative without leading or trailing slash: $path")
+    }
+    if path.contains("\\") {
+        fail invalid_arguments("batch path must use '/' separators: $path")
+    }
+    if path.contains("\0") {
+        fail invalid_arguments("batch path must not contain NUL bytes")
+    }
+    let parts = path.split("/")
+    for seg in parts {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            fail invalid_arguments("invalid segment in batch path: $path")
+        }
+    }
+    path.clone()
+}
+
+priv fn split_batch_path(clean_path: str) -> (Vec<str>, str) {
+    let parts = clean_path.split("/")
+    if parts.len() <= 1 {
+        return ([], clean_path.clone())
+    }
+    let dirs: Vec<str> = Vec.with_capacity(parts.len() - 1)
+    for i in 0..(parts.len() - 1) {
+        dirs.push(parts[i].clone())
+    }
+    (dirs, parts[parts.len() - 1].clone())
+}
+
+priv fn validate_batch_inputs(files: Vec<BatchFile>, deletes: Vec<str>) -> (Vec<str>, Vec<str>) fails { Error } {
+    if files.is_empty() && deletes.is_empty() {
+        fail invalid_arguments("commit_batch requires at least one file or delete")
+    }
+    let seen_files = std.Set.new<str>()
+    let clean_files: Vec<str> = Vec.with_capacity(files.len())
+    for i in 0..files.len() {
+        let p = normalize_batch_path(files[i].path)?
+        if !seen_files.insert(p.clone()) {
+            fail invalid_arguments("duplicate batch file path: $p")
+        }
+        check_tree_mode(files[i].mode)?
+        clean_files.push(move p)
+    }
+    let seen_deletes = std.Set.new<str>()
+    let clean_deletes: Vec<str> = Vec.with_capacity(deletes.len())
+    for i in 0..deletes.len() {
+        let p = normalize_batch_path(deletes[i])?
+        if seen_files.contains(p) {
+            fail invalid_arguments("batch path appears in both files and deletes: $p")
+        }
+        if !seen_deletes.insert(p.clone()) {
+            fail invalid_arguments("duplicate batch delete path: $p")
+        }
+        clean_deletes.push(move p)
+    }
+    (clean_files, clean_deletes)
+}
+
+@derive(Copy)
+priv struct ResolvedBatchBase {
+    revision: Option<RevisionId>
+    branch_id: Option<BranchId>
+    need_branch_meta: bool
+}
+
+priv fn resolve_batch_base(repo: Repository, base: BatchBase, branch: Option<str>) -> ResolvedBatchBase needs { Capi, Sys } fails { Error } {
+    let status = repo.status_with(StatusOptions { scan: false, count: false })?
+    let target_name = match branch {
+        .Some(name) => {
+            if name.is_empty() {
+                fail invalid_arguments("branch name must not be empty")
+            }
+            name.clone()
+        }
+        .None => status.branch.clone()
+    }
+    let branches = repo.branches(false)?
+    let target_branch_id: Option<BranchId> = .None
+    let target_latest: Option<RevisionId> = .None
+    let found_branch = false
+    for b in branches {
+        if b.name == target_name {
+            found_branch = true
+            target_branch_id = .Some(b.id)
+            target_latest = b.latest_revision
+            break
+        }
+    }
+    if !found_branch {
+        if branch is .None && status.branch_id is .Some(bid) {
+            target_branch_id = .Some(bid)
+            target_latest = status.revision
+        } else {
+            fail Error.from_code(LORE_ERROR_CODE_BRANCH_NOT_FOUND, "branch not found: $target_name")
+        }
+    }
+    match base {
+        .Current => {
+            let live_rev: Option<RevisionId> = match target_latest {
+                .Some(id) => .Some(id)
+                .None => {
+                    try {
+                        .Some(repo.revision(RevisionSpecifier.latest(target_name))?.id)
+                    } catch {
+                        Error { kind, .. } if kind == .RevisionNotFound || kind == .BranchNotFound || kind == .Internal => .None
+                        e => fail e
+                    }
+                }
+            }
+            if live_rev is .Some(id) {
+                ResolvedBatchBase { revision: .Some(id), branch_id: target_branch_id, need_branch_meta: false }
+            } else {
+                if target_branch_id is .None {
+                    fail internal_error("cannot determine branch id for empty branch '$target_name'")
+                }
+                ResolvedBatchBase { revision: .None, branch_id: target_branch_id, need_branch_meta: true }
+            }
+        }
+        .Empty => {
+            if target_branch_id is .None {
+                fail internal_error("cannot determine branch id for empty branch '$target_name'")
+            }
+            ResolvedBatchBase { revision: .None, branch_id: target_branch_id, need_branch_meta: true }
+        }
+        .Revision(spec) => {
+            let rev = repo.revision(spec)?
+            let need_branch = match (branch, target_branch_id, rev.branch_id) {
+                (.Some(_), .Some(tid), .Some(rid)) => tid != rid
+                (.Some(_), .Some(_), .None) => true
+                _ => false
+            }
+            ResolvedBatchBase { revision: .Some(rev.id), branch_id: target_branch_id, need_branch_meta: need_branch }
+        }
+    }
+}
+
+@derive(Copy)
+priv enum BatchFilePlan {
+    Modify { modify_idx: u64, node_id: Tree.NodeId },
+    Add { add_idx: u64 },
+}
+
+priv fn finalize_batch_provenance(prov: Provenance, files: Vec<BatchFileResult>, tree: Tree) -> Provenance needs { Capi, Sys } fails { Error } {
+    let out = prov.clone()
+    let norm_output = normalize_batch_path(out.output)?
+    if out.output_hash.is_none() || out.output_address.is_none() {
+        for f in files {
+            if f.path == norm_output {
+                if out.output_hash.is_none() {
+                    out.output_hash = .Some(f.address.hash)
+                }
+                if out.output_address.is_none() {
+                    out.output_address = .Some(f.address)
+                }
+                break
+            }
+        }
+    }
+    for i in 0..out.inputs.len() {
+        if out.inputs[i].address.is_some() {
+            continue
+        }
+        let norm_inp = normalize_batch_path(out.inputs[i].path) catch { Error { .. } => continue }
+        let filled = for f in files {
+            if f.path == norm_inp {
+                out.inputs[i].address = .Some(f.address)
+                break true
+            }
+        } else {
+            false
+        }
+        if !filled {
+            if tree.lookup(norm_inp)? is .Some(node) {
+                if node.address is .Some(addr) {
+                    out.inputs[i].address = .Some(addr)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Writes `files` (and optional `options.deletes`) from memory into a single new revision without
+/// modifying the working directory.
+///
+/// Each buffer in `files` is passed directly to `ContentStore.put` as a stationary pointer with
+/// zero intermediate Blood payload copies. Both linear handles (`ContentStore` and `Tree`) are
+/// closed on every success and failure path.
+pub fn Repository.commit_batch(repo: Repository, message: str, files: Vec<BatchFile>, options: BatchOptions = BatchOptions {}) -> BatchCommitResult needs { Capi, Sys } fails { Error } {
+    let (clean_files, clean_deletes) = validate_batch_inputs(files, options.deletes)?
+    if options.provenance is .Some(p) {
+        p.validate()?
+    }
+    let resolved = resolve_batch_base(repo, options.base, options.branch)?
+    let partition = options.partition ?? repo.id
+
+    let store = repo.open_store(options.store_options)?
+    let outcome: Result<(Revision, Vec<BatchFileResult>, Option<Provenance>), Error> = try {
+        let puts: Vec<ContentStore.PutResult> = Vec.with_capacity(files.len())
+        for i in 0..files.len() {
+            let res = store.put(files[i].bytes, partition, options.put_options)?
+            puts.push(res)
+        }
+        let tree = match resolved.revision {
+            .Some(rev_id) => load_tree_from_store_handle(repo, store.handle_id, .Some(rev_id))?
+            .None => store.load_empty_tree()?
+        }
+        let inner: Result<(Revision, Vec<BatchFileResult>, Option<Provenance>), Error> = try {
+            let del_ids: Vec<Tree.NodeId> = Vec.with_capacity(clean_deletes.len())
+            for del_path in clean_deletes {
+                let .Some(node) = tree.lookup(del_path)? else {
+                    fail Error.from_code(LORE_ERROR_CODE_NODE_NOT_FOUND, "batch delete path not found: $del_path")
+                }
+                del_ids.push(node.id)
+            }
+
+            let dir_cache = Map.new<str, Tree.Parent>()
+            dir_cache.insert("", .Node(Tree.NodeId.root()))
+            let to_add: Vec<Tree.NewNode> = []
+            let to_modify: Vec<Tree.Modification> = []
+            let plans: Vec<BatchFilePlan> = Vec.with_capacity(files.len())
+
+            for i in 0..files.len() {
+                let path = clean_files[i]
+                let size = files[i].bytes.len()
+                let mode = files[i].mode
+                let addr = puts[i].address
+                match tree.lookup(path)? {
+                    .Some(existing) => {
+                        if existing.kind != .Some(.File) {
+                            fail invalid_arguments("cannot overwrite non-file node at '$path'")
+                        }
+                        let m_idx = to_modify.len()
+                        to_modify.push(Tree.Modification { node_id: existing.id, address: addr, size, mode })
+                        plans.push(.Modify { modify_idx: m_idx, node_id: existing.id })
+                    }
+                    .None => {
+                        let (dirs, leaf) = split_batch_path(path)
+                        let parent = Tree.Parent.Node(Tree.NodeId.root())
+                        let prefix = ""
+                        for seg in dirs {
+                            prefix = if prefix.is_empty() { seg.clone() } else { "$prefix/$seg" }
+                            match dir_cache.get_cloned(prefix) {
+                                .Some(cached) => parent = cached
+                                .None => {
+                                    match tree.lookup(prefix)? {
+                                        .Some(existing_dir) => {
+                                            if existing_dir.kind != .Some(.Directory) {
+                                                fail invalid_arguments("path prefix '$prefix' is not a directory")
+                                            }
+                                            parent = .Node(existing_dir.id)
+                                            dir_cache.insert(prefix.clone(), parent)
+                                        }
+                                        .None => {
+                                            let dir_idx = to_add.len()
+                                            to_add.push(Tree.NewNode.directory(seg, parent))
+                                            parent = .Entry(dir_idx)
+                                            dir_cache.insert(prefix.clone(), parent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let add_idx = to_add.len()
+                        to_add.push(Tree.NewNode.file(leaf, parent, addr, size, mode))
+                        plans.push(.Add { add_idx })
+                    }
+                }
+            }
+
+            if !del_ids.is_empty() {
+                let _ = tree.delete(del_ids)?
+            }
+            let added_ids = if !to_add.is_empty() { tree.add(to_add)? } else { [] }
+            if !to_modify.is_empty() {
+                tree.modify(to_modify)?
+            }
+
+            let file_results: Vec<BatchFileResult> = Vec.with_capacity(files.len())
+            for i in 0..files.len() {
+                let node_id = match plans[i] {
+                    .Modify { node_id, .. } => node_id
+                    .Add { add_idx } => added_ids[add_idx]
+                }
+                file_results.push(BatchFileResult {
+                    path: clean_files[i].clone()
+                    size: files[i].bytes.len()
+                    address: puts[i].address
+                    node_id
+                    stored_locally: puts[i].stored_locally
+                    stored_remotely: puts[i].stored_remotely
+                })
+            }
+
+            let final_prov: Option<Provenance> = match options.provenance {
+                .Some(prov) => .Some(finalize_batch_provenance(prov, file_results, tree)?)
+                .None => .None
+            }
+
+            let merged_meta = Map.new<str, MetadataValue>()
+            let meta_keys: Vec<str> = []
+            for k in options.metadata.keys_view() {
+                meta_keys.push(k.clone())
+            }
+            meta_keys.sort()
+            for k in meta_keys {
+                if options.metadata.get_cloned(k) is .Some(v) {
+                    merged_meta.insert(k.clone(), move v)
+                }
+            }
+            if final_prov is .Some(p) {
+                let pmeta = p.to_tree_metadata()?
+                let pkeys: Vec<str> = []
+                for k in pmeta.keys_view() {
+                    pkeys.push(k.clone())
+                }
+                pkeys.sort()
+                for k in pkeys {
+                    if pmeta.get_cloned(k) is .Some(v) {
+                        merged_meta.insert(k.clone(), move v)
+                    }
+                }
+            }
+            if resolved.need_branch_meta && !merged_meta.contains("branch") {
+                if resolved.branch_id is .Some(bid) {
+                    merged_meta.insert("branch", .Context(bid.bytes()))
+                }
+            }
+            if !merged_meta.is_empty() {
+                tree.set_metadata(merged_meta)?
+            }
+
+            let committed = tree.commit(Tree.CommitOptions {
+                message: .Some(message.clone())
+                remote_write: options.remote_write
+                second_parent: options.second_parent
+            })?
+            (committed, file_results, final_prov)
+        }
+        match inner {
+            .Ok(val) => {
+                Tree.close(move tree)?
+                val
+            }
+            .Err(e) => {
+                Tree.close_quiet(move tree)
+                fail e
+            }
+        }
+    }
+    let (revision, file_results, final_prov) = match outcome {
+        .Ok(val) => {
+            ContentStore.close(move store)?
+            val
+        }
+        .Err(e) => {
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    if options.sync_checkout {
+        let _ = repo.sync(SyncOptions { revision: .Some(RevisionSpecifier.id(revision.id)) })?
+    }
+    BatchCommitResult {
+        revision
+        partition
+        files: file_results
+        provenance: final_prov
+    }
+}

@@ -1,5 +1,5 @@
-/// The bindings, spike, quickstart example, and real-library integration suite.
+/// The bindings, spike, examples, and real-library integration suite.
 Workspace {
-    members: ["lore", "spike", "examples/quickstart", "tests/integration"]
+    members: ["lore", "spike", "examples/quickstart", "examples/bloodshot", "examples/blood-sound", "tests/integration"]
     toolchain: "0.0.30"
 }

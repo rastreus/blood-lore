@@ -1,0 +1,144 @@
+namespace lore
+
+priv fn sample_provenance() -> Provenance fails { Error } {
+    let rev_id = RevisionId.from_bytes([0x11; 32])?
+    let inp_rev = RevisionId.from_bytes([0x22; 32])?
+    let out_addr = ContentAddress { hash: [0x33; 32], context: [0x44; 16] }
+    let inp_addr = ContentAddress { hash: [0x55; 32], context: [0x66; 16] }
+    let extra = Map.new<str, MetadataValue>()
+    extra.insert("camera", .String("orbit"))
+    extra.insert("samples", .Number(64))
+    extra.insert("hdr", .Bool(true))
+    extra.insert("lut_hash", .Hash([0x77; 32]))
+    extra.insert("project_ctx", .Context([0x88; 16]))
+    Provenance {
+        output: "renders/frame_0001.ppm"
+        generator: "bloodshot-demo"
+        generator_version: .Some("0.1.0")
+        project: .Some("scenes/orbit.scene")
+        seed: .Some(4242)
+        settings: .Some("{\"w\":256,\"h\":256,\"note\":\"cinéma, take 1\"}")
+        source_revision: .Some(rev_id)
+        output_hash: .Some([0x33; 32])
+        output_address: .Some(out_addr)
+        inputs: [
+            ProvenanceInput {
+                path: "scenes/orbit.scene"
+                tags: ["scene", "primary,v1"]
+                address: .Some(inp_addr)
+                revision: .Some(inp_rev)
+            },
+            ProvenanceInput.of("textures/sky.png", ["texture"]),
+        ]
+        extra
+    }
+}
+
+test "Provenance round-trips identically through file metadata" {
+    let original = sample_provenance()?
+    let encoded = original.to_file_metadata()?
+    // File metadata must avoid native .Address so Slice 4 text setters accept it.
+    assert encoded.contains("provenance.output_address.hash")
+    assert encoded.contains("provenance.output_address.context")
+    assert !encoded.contains("provenance.output_address")
+    // Unrelated Lore keys must be ignored on decode.
+    encoded.insert("dependencies", .String("opaque"))
+    encoded.insert("message", .String("Render"))
+    let decoded = Provenance.from_metadata(encoded)?
+    assert decoded == .Some(original)
+}
+
+test "Provenance round-trips identically through tree metadata including Binary and Address" {
+    let original = sample_provenance()?
+    let bin_addr = ContentAddress { hash: [0x99; 32], context: [0xAA; 16] }
+    original.extra.insert("thumb", .Binary([0, 1, 128, 255]))
+    original.extra.insert("ref", .Address(bin_addr))
+    let encoded = original.to_tree_metadata()?
+    assert encoded.get_view("provenance.output_address") is .Some(.Address(_))
+    assert encoded.get_view("provenance.input.0.address") is .Some(.Address(_))
+    let decoded = Provenance.from_metadata(encoded)?
+    assert decoded == .Some(original)
+}
+
+test "Provenance minimal record, to_dependencies, and from_revision" {
+    let minimal = Provenance {
+        output: "audio/theme.wav"
+        generator: "blood-sound-demo"
+    }
+    let meta = minimal.to_file_metadata()?
+    assert Provenance.from_metadata(meta)? == .Some(minimal.clone())
+    assert minimal.to_dependencies().is_empty()
+
+    let full = sample_provenance()?
+    let deps = full.to_dependencies()
+    assert deps.len() == 2
+    assert deps[0] == FileDependency { path: "scenes/orbit.scene", tags: ["scene", "primary,v1"] }
+    assert deps[1] == FileDependency { path: "textures/sky.png", tags: ["texture"] }
+
+    let rev = Revision {
+        id: RevisionId.from_bytes([0x01; 32])?
+        number: 1
+        parents: []
+        branch_id: .None
+        metadata: full.to_tree_metadata()?
+    }
+    assert Provenance.from_revision(rev)? == .Some(full)
+}
+
+test "Provenance.from_metadata returns None without schema key" {
+    let meta = Map.new<str, MetadataValue>()
+    meta.insert("message", .String("plain commit"))
+    meta.insert("dependencies", .String("[]"))
+    assert Provenance.from_metadata(meta)? is .None
+}
+
+test "Provenance validation and file-metadata Binary/Address refusal" {
+    let bad_schema = Provenance { schema_version: 2, output: "a", generator: "g" }
+    let e1: Option<Error> = try { let _ = bad_schema.to_file_metadata()?; .None } catch { e => .Some(e) }
+    assert e1 is .Some(e) && e.kind == .InvalidArguments
+
+    let empty_out = Provenance { output: "", generator: "g" }
+    let e2: Option<Error> = try { empty_out.validate()?; .None } catch { e => .Some(e) }
+    assert e2 is .Some(e) && e.kind == .InvalidArguments
+
+    let empty_gen = Provenance { output: "a", generator: "" }
+    let e3: Option<Error> = try { empty_gen.validate()?; .None } catch { e => .Some(e) }
+    assert e3 is .Some(e) && e.kind == .InvalidArguments
+
+    let empty_inp = Provenance { output: "a", generator: "g", inputs: [ProvenanceInput.of("")] }
+    let e4: Option<Error> = try { empty_inp.validate()?; .None } catch { e => .Some(e) }
+    assert e4 is .Some(e) && e.kind == .InvalidArguments
+
+    let empty_extra = Map.new<str, MetadataValue>()
+    empty_extra.insert("", .Bool(true))
+    let bad_extra = Provenance { output: "a", generator: "g", extra: empty_extra }
+    let e5: Option<Error> = try { bad_extra.validate()?; .None } catch { e => .Some(e) }
+    assert e5 is .Some(e) && e.kind == .InvalidArguments
+
+    let bin_extra = Map.new<str, MetadataValue>()
+    bin_extra.insert("raw", .Binary([1, 2, 3]))
+    let with_bin = Provenance { output: "a", generator: "g", extra: bin_extra }
+    let e6: Option<Error> = try { let _ = with_bin.to_file_metadata()?; .None } catch { e => .Some(e) }
+    assert e6 is .Some(e) && e.kind == .NotSupported && e.code == 9
+
+    let addr_extra = Map.new<str, MetadataValue>()
+    addr_extra.insert("ref", .Address(ContentAddress { hash: [1; 32], context: [2; 16] }))
+    let with_addr = Provenance { output: "a", generator: "g", extra: addr_extra }
+    let e7: Option<Error> = try { let _ = with_addr.to_file_metadata()?; .None } catch { e => .Some(e) }
+    assert e7 is .Some(e) && e.kind == .NotSupported && e.code == 9
+
+    // Partial address pair must fail decode.
+    let broken = Map.new<str, MetadataValue>()
+    broken.insert("provenance.schema", .Number(PROVENANCE_SCHEMA_VERSION))
+    broken.insert("provenance.output", .String("a"))
+    broken.insert("provenance.generator", .String("g"))
+    broken.insert("provenance.output_address.hash", .Hash([9; 32]))
+    let e8: Option<Error> = try { let _ = Provenance.from_metadata(broken)?; .None } catch { e => .Some(e) }
+    assert e8 is .Some(e) && e.kind == .InvalidArguments
+
+    // Bad schema version on decode.
+    let bad_dec = Map.new<str, MetadataValue>()
+    bad_dec.insert("provenance.schema", .Number(99))
+    let e9: Option<Error> = try { let _ = Provenance.from_metadata(bad_dec)?; .None } catch { e => .Some(e) }
+    assert e9 is .Some(e) && e.kind == .InvalidArguments
+}

@@ -1,0 +1,7 @@
+/// Minimal demonstration in the shape of blood-sound (not the real blood-sound app).
+Package {
+    name: "blood_sound"
+    entry: "blood_sound.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep { name: "lore", allow_ffi: true, caps: [] }]
+}

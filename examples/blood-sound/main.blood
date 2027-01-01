@@ -1,0 +1,270 @@
+/// Minimal demonstration in the shape of blood-sound (NOT the real blood-sound app).
+///
+/// Synthesizes a deterministic 16-second 44.1 kHz 16-bit stereo PCM WAV (~2.69 MiB) in memory,
+/// commits it with typed provenance via `commit_batch`, applies a small 0.25-second edit in a
+/// second revision, verifies history, diff, bytes, and provenance, and prints the exact measured
+/// `.lore` store growth.
+///
+///   blood-sound SCRATCH_DIR
+namespace blood_sound
+
+priv const WHO: str = "blood-sound-demo@blood-lore.invalid"
+priv const PROJECT_PATH: str = "projects/theme.bsound"
+priv const WAV_PATH: str = "audio/theme.wav"
+priv const SAMPLE_RATE: u64 = 44100
+priv const CHANNELS: u64 = 2
+priv const BITS_PER_SAMPLE: u64 = 16
+priv const SECONDS: u64 = 16
+priv const FRAMES: u64 = SAMPLE_RATE * SECONDS
+priv const BYTES_PER_FRAME: u64 = CHANNELS * (BITS_PER_SAMPLE / 8)
+priv const DATA_BYTES: u64 = FRAMES * BYTES_PER_FRAME
+priv const EDIT_START_FRAME: u64 = FRAMES / 2
+priv const EDIT_FRAMES: u64 = SAMPLE_RATE / 4
+priv const SEED: u64 = 777
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: blood-sound SCRATCH_DIR")
+        return 2
+    }
+    provide { lore.Live } {
+        try {
+            run(args[0])?
+            lore.shutdown()?
+            0
+        } catch {
+            lore.Error { code, kind, message, trace } => {
+                let err = lore.Error { code, kind, message, trace }
+                complain("$err")
+            }
+            CheckFailed { what } => complain("verification failed: $what")
+            _ => ?
+        }
+    }
+}
+
+priv struct CheckFailed { what: str }
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-sound-demo: $why")
+    1
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn check(cond: bool, what: str) fails { CheckFailed } {
+    if !cond {
+        fail CheckFailed { what: what.clone() }
+    }
+}
+
+priv fn xorshift32(state: u32) -> u32 {
+    let s = state
+    s = s ^ (s << 13)
+    s = s ^ (s >> 17)
+    s = s ^ (s << 5)
+    s
+}
+
+/// Pure integer triangle wave in [-amplitude, amplitude].
+priv fn tri_wave(phase: u64, period: u64, amplitude: i64) -> i64 {
+    let p = phase % period
+    let half = period / 2
+    if p < half {
+        ((p.to_i64() * 2 * amplitude) / half.to_i64()) - amplitude
+    } else {
+        let q = p - half
+        amplitude - ((q.to_i64() * 2 * amplitude) / half.to_i64())
+    }
+}
+
+priv fn push_i16_le(mut out: Vec<u8>, sample: i64) {
+    let clamped = if sample < -32767 { -32767 } else if sample > 32767 { 32767 } else { sample }
+    let raw = if clamped < 0 { (clamped + 65536).to_u64() } else { clamped.to_u64() }
+    out.push((raw & 0xFF).to_u8())
+    out.push(((raw >> 8) & 0xFF).to_u8())
+}
+
+priv fn synthesize_wav(seed: u64) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(44 + DATA_BYTES)
+    let file_size = 36 + DATA_BYTES
+    buf.push_str("RIFF")
+    buf.push_u32_le(file_size.to_u32())
+    buf.push_str("WAVE")
+    buf.push_str("fmt ")
+    buf.push_u32_le(16)
+    buf.push_u16_le(1)
+    buf.push_u16_le(CHANNELS.to_u16())
+    buf.push_u32_le(SAMPLE_RATE.to_u32())
+    buf.push_u32_le((SAMPLE_RATE * BYTES_PER_FRAME).to_u32())
+    buf.push_u16_le(BYTES_PER_FRAME.to_u16())
+    buf.push_u16_le(BITS_PER_SAMPLE.to_u16())
+    buf.push_str("data")
+    buf.push_u32_le(DATA_BYTES.to_u32())
+
+    let out = std.bytes.Bytes.into_vec(move buf)
+    let rng: u32 = (seed & 0xFFFF_FFFF).to_u32()
+    if rng == 0 { rng = 0xA341316C }
+    for f in 0..FRAMES {
+        // Multi-harmonic tone with subtle deterministic dither so chunking sees realistic PCM.
+        rng = xorshift32(rng)
+        let d_l = ((rng & 0x3FF).to_i64()) - 512
+        let d_r = (((rng >> 10) & 0x3FF).to_i64()) - 512
+        let l = tri_wave(f, 200, 12000) + tri_wave(f, 133, 6000) + tri_wave(f, 99, 2500) + d_l
+        let r = tri_wave(f, 200, 11000) + tri_wave(f, 150, 6500) + tri_wave(f, 80, 2500) + d_r
+        push_i16_le(mut out, l)
+        push_i16_le(mut out, r)
+    }
+    out
+}
+
+priv fn patch_wav(original: Vec<u8>, start_frame: u64, frame_count: u64) -> Vec<u8> {
+    let edited = original.clone()
+    let rng: u32 = 0xBEEF_7771
+    for i in 0..frame_count {
+        let f = start_frame + i
+        let off = 44 + f * BYTES_PER_FRAME
+        rng = xorshift32(rng)
+        let d = ((rng & 0x3FF).to_i64()) - 512
+        let l = tri_wave(f, 67, 16000) + tri_wave(f, 101, 7000) + d
+        let r = tri_wave(f, 67, 16000) + tri_wave(f, 89, 7000) - d
+        let cl = if l < -32767 { -32767 } else if l > 32767 { 32767 } else { l }
+        let cr = if r < -32767 { -32767 } else if r > 32767 { 32767 } else { r }
+        let ul: u64 = if cl < 0 { (cl + 65536).to_u64() } else { cl.to_u64() }
+        let ur: u64 = if cr < 0 { (cr + 65536).to_u64() } else { cr.to_u64() }
+        edited[off] = (ul & 0xFF).to_u8()
+        edited[off + 1] = ((ul >> 8) & 0xFF).to_u8()
+        edited[off + 2] = (ur & 0xFF).to_u8()
+        edited[off + 3] = ((ur >> 8) & 0xFF).to_u8()
+    }
+    edited
+}
+
+priv fn dir_size_bytes(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let total: u64 = 0
+    let entries = std.sys.Fs.list(path)?
+    for entry in entries {
+        let full = "$path/${entry.name}"
+        match entry.kind {
+            .Dir => total += dir_size_bytes(full)?
+            .File => {
+                let st = std.sys.Fs.lstat(full)?
+                total += st.len
+            }
+            _ => ()
+        }
+    }
+    total
+}
+
+priv fn format_pct_x10(part: u64, whole: u64) -> str {
+    if whole == 0 { return "0.0%" }
+    let tenths = (part * 1000) / whole
+    "${tenths / 10}.${tenths % 10}%"
+}
+
+priv fn run(root: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, CheckFailed
+} {
+    say("blood-sound-demo (minimal deterministic demo in the shape of blood-sound)")?
+    let project_text = "project theme {\n  seed = $SEED\n  sample_rate = $SAMPLE_RATE\n  channels = $CHANNELS\n  seconds = $SECONDS\n}\n"
+    let wav_v1 = synthesize_wav(SEED)
+    let wav_v2 = patch_wav(wav_v1, EDIT_START_FRAME, EDIT_FRAMES)
+    let edited_bytes = EDIT_FRAMES * BYTES_PER_FRAME
+    check(wav_v1.len() == 44 + DATA_BYTES, "unexpected WAV v1 size")?
+    check(wav_v2.len() == wav_v1.len() && wav_v2 != wav_v1, "WAV v2 edit failed")?
+
+    let dir = "$root/repo"
+    std.sys.Fs.make_dir_all(dir)?
+    let repo = lore.Repository.create(dir, lore.Repository.CreateOptions {
+        name: "blood-sound-demo"
+        config: lore.Repository.Config { identity: .Some(WHO), offline: true }
+    })?
+
+    // Revision 1: commit project + synthesized WAV entirely from memory.
+    let prov1 = lore.Provenance {
+        output: WAV_PATH
+        generator: "blood-sound-demo"
+        generator_version: .Some("0.1.0")
+        project: .Some(PROJECT_PATH)
+        seed: .Some(SEED)
+        settings: .Some("rate=$SAMPLE_RATE,bits=$BITS_PER_SAMPLE,channels=$CHANNELS,seconds=$SECONDS,take=1")
+        inputs: [lore.ProvenanceInput.of(PROJECT_PATH, ["project"])]
+    }
+    let r1 = repo.commit_batch(
+        "Synthesize theme.wav (take 1)",
+        [
+            lore.BatchFile.text(PROJECT_PATH, project_text),
+            lore.BatchFile.of(WAV_PATH, wav_v1),
+        ],
+        lore.BatchOptions {
+            base: .Empty
+            provenance: .Some(prov1)
+        },
+    )?
+    let .Some(final_p1) = r1.provenance else { fail CheckFailed { what: "missing r1 provenance" } }
+    let .Some(w1_entry) = r1.file(WAV_PATH) else { fail CheckFailed { what: "missing r1 WAV entry" } }
+    repo.flush()?
+    let store_r1 = dir_size_bytes("${repo.path}/.lore")?
+
+    // Revision 2: small 0.25-second edit in the middle of the WAV.
+    let prov2 = lore.Provenance {
+        output: WAV_PATH
+        generator: "blood-sound-demo"
+        generator_version: .Some("0.1.0")
+        project: .Some(PROJECT_PATH)
+        seed: .Some(SEED)
+        settings: .Some("rate=$SAMPLE_RATE,bits=$BITS_PER_SAMPLE,channels=$CHANNELS,seconds=$SECONDS,take=2,edit=mid_0.25s")
+        source_revision: .Some(r1.revision.id)
+        inputs: [
+            lore.ProvenanceInput.of(PROJECT_PATH, ["project"]),
+            lore.ProvenanceInput {
+                path: WAV_PATH
+                tags: ["previous-take"]
+                address: .Some(w1_entry.address)
+                revision: .Some(r1.revision.id)
+            },
+        ]
+    }
+    let r2 = repo.commit_batch(
+        "Accent bridge in theme.wav (take 2)",
+        [lore.BatchFile.of(WAV_PATH, wav_v2)],
+        lore.BatchOptions {
+            base: .Current
+            provenance: .Some(prov2)
+        },
+    )?
+    let .Some(final_p2) = r2.provenance else { fail CheckFailed { what: "missing r2 provenance" } }
+    repo.flush()?
+    let store_r2 = dir_size_bytes("${repo.path}/.lore")?
+
+    // Verify working tree stayed untouched, history/diff/bytes/provenance match.
+    check(!std.sys.Fs.exists("${repo.path}/$WAV_PATH")?, "WAV leaked into working tree")?
+    let hist = repo.history_with(lore.HistoryOptions { branch: .Some("main"), only_branch: true })?
+    check(hist.len() == 2 && hist[0].id == r2.revision.id && hist[1].id == r1.revision.id, "history mismatch")?
+    check(r2.revision.parents == [r1.revision.id], "r2 parent chain mismatch")?
+
+    let s1 = lore.RevisionSpecifier.id(r1.revision.id)
+    let s2 = lore.RevisionSpecifier.id(r2.revision.id)
+    let diffs = repo.diff(s1, s2)?
+    check(diffs.len() == 1 && diffs[0].change.path == WAV_PATH && diffs[0].old_address != diffs[0].new_address, "diff mismatch")?
+    check(repo.read_file(WAV_PATH, .Some(s1.clone()))? == wav_v1, "r1 WAV read-back mismatch")?
+    check(repo.read_file(WAV_PATH, .Some(s2.clone()))? == wav_v2, "r2 WAV read-back mismatch")?
+    check(repo.revision_provenance(.Some(s1))? == .Some(final_p1.clone()), "r1 provenance mismatch")?
+    check(repo.revision_provenance(.Some(s2))? == .Some(final_p2.clone()), "r2 provenance mismatch")?
+
+    let growth: u64 = if store_r2 >= store_r1 { store_r2 - store_r1 } else { 0 }
+    say("ok   rev 1: ${r1.revision.id} (${wav_v1.len()} bytes WAV + project, 0 on disk)")?
+    say("ok   rev 2: ${r2.revision.id} (edited $edited_bytes bytes / ${format_pct_x10(edited_bytes, wav_v1.len())} of WAV)")?
+    say("ok   history: 2 revisions (rev 2 parent == rev 1); diff: $WAV_PATH modified with new address")?
+    say("ok   verified: both takes read back byte-for-byte with exact provenance")?
+    say("measured storage (.lore directory after flush):")?
+    say("     after rev 1: $store_r1 bytes (${format_pct_x10(store_r1, wav_v1.len())} of one WAV)")?
+    say("     after rev 2: $store_r2 bytes")?
+    say("     rev 2 growth: $growth bytes (${format_pct_x10(growth, wav_v1.len())} of one WAV)")?
+    check(growth < wav_v1.len(), "second revision cost as much as or more than a whole WAV ($growth >= ${wav_v1.len()})")?
+    say("ok   chunk reuse confirmed: rev 2 growth < 1 whole WAV")?
+}

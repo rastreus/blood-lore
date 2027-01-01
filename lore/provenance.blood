@@ -1,0 +1,355 @@
+/// Versioned, typed provenance records for generated assets.
+///
+/// Lore 0.16.0 stores per-file metadata and tagged dependency edges only on staged working-copy
+/// files (Slice 4), while direct revision-tree commits (`Repository.commit_batch`, Slice 5) store
+/// revision-level metadata supporting all seven `MetadataValue` variants including raw `.Binary`
+/// and `.Address`. Both paths share the same `Provenance` record and `"provenance.*"` keys so
+/// what you write is exactly what you read back.
+namespace lore
+
+/// Current version of the `"provenance.*"` metadata layout.
+pub const PROVENANCE_SCHEMA_VERSION: u64 = 1
+
+priv const PROV_PREFIX: str = "provenance."
+priv const PROV_EXTRA_PREFIX: str = "provenance.extra."
+priv const PROV_SCHEMA: str = "provenance.schema"
+priv const PROV_OUTPUT: str = "provenance.output"
+priv const PROV_GENERATOR: str = "provenance.generator"
+priv const PROV_GENERATOR_VERSION: str = "provenance.generator_version"
+priv const PROV_PROJECT: str = "provenance.project"
+priv const PROV_SEED: str = "provenance.seed"
+priv const PROV_SETTINGS: str = "provenance.settings"
+priv const PROV_SOURCE_REVISION: str = "provenance.source_revision"
+priv const PROV_OUTPUT_HASH: str = "provenance.output_hash"
+priv const PROV_OUTPUT_ADDRESS: str = "provenance.output_address"
+priv const PROV_OUTPUT_ADDRESS_HASH: str = "provenance.output_address.hash"
+priv const PROV_OUTPUT_ADDRESS_CONTEXT: str = "provenance.output_address.context"
+priv const PROV_INPUT_COUNT: str = "provenance.input_count"
+
+/// A source file or asset consumed when generating an output.
+@derive(Eq)
+pub struct ProvenanceInput {
+    pub path: str
+    pub tags: Vec<str> = []
+    pub address: Option<ContentAddress> = .None
+    pub revision: Option<RevisionId> = .None
+}
+
+pub fn ProvenanceInput.of(path: str, tags: Vec<str> = []) -> ProvenanceInput {
+    ProvenanceInput { path: path.clone(), tags: tags.clone(), address: .None, revision: .None }
+}
+
+pub fn ProvenanceInput.to_dependency(input: ProvenanceInput) -> FileDependency {
+    FileDependency { path: input.path.clone(), tags: input.tags.clone() }
+}
+
+/// Typed description of how a generated asset was produced.
+@derive(Eq)
+pub struct Provenance {
+    pub schema_version: u64 = PROVENANCE_SCHEMA_VERSION
+    pub output: str
+    pub generator: str
+    pub generator_version: Option<str> = .None
+    pub project: Option<str> = .None
+    pub seed: Option<u64> = .None
+    pub settings: Option<str> = .None
+    pub source_revision: Option<RevisionId> = .None
+    pub output_hash: Option<[u8; 32]> = .None
+    pub output_address: Option<ContentAddress> = .None
+    pub inputs: Vec<ProvenanceInput> = []
+    pub extra: Map<str, MetadataValue> = Map.new()
+}
+
+/// Options for `Repository.stage_provenance`.
+@derive(Copy, Eq)
+pub struct Provenance.WriteOptions {
+    /// Also attach the provenance metadata to the next committed revision.
+    pub attach_to_revision: bool = true
+    /// Passed to `Repository.add_file_dependencies` (skips cycle checking when `true`).
+    pub force_dependencies: bool = false
+}
+
+/// Checks structural invariants before encoding or committing a `Provenance` record.
+pub fn Provenance.validate(p: Provenance) fails { Error } {
+    if p.schema_version != PROVENANCE_SCHEMA_VERSION {
+        fail invalid_arguments("unsupported provenance schema version ${p.schema_version}; expected $PROVENANCE_SCHEMA_VERSION")
+    }
+    if p.output.is_empty() {
+        fail invalid_arguments("provenance output path must not be empty")
+    }
+    if p.generator.is_empty() {
+        fail invalid_arguments("provenance generator must not be empty")
+    }
+    for i in 0..p.inputs.len() {
+        if p.inputs[i].path.is_empty() {
+            fail invalid_arguments("provenance input $i path must not be empty")
+        }
+    }
+    for key in p.extra.keys_view() {
+        if key.is_empty() {
+            fail invalid_arguments("provenance extra metadata key must not be empty")
+        }
+    }
+}
+
+priv fn encode_provenance_map(p: Provenance, allow_native_address: bool) -> Map<str, MetadataValue> fails { Error } {
+    p.validate()?
+    let values = Map.new<str, MetadataValue>()
+    values.insert(PROV_SCHEMA.clone(), .Number(p.schema_version))
+    values.insert(PROV_OUTPUT.clone(), .String(p.output.clone()))
+    values.insert(PROV_GENERATOR.clone(), .String(p.generator.clone()))
+    if p.generator_version is .Some(v) {
+        values.insert(PROV_GENERATOR_VERSION.clone(), .String(v.clone()))
+    }
+    if p.project is .Some(v) {
+        values.insert(PROV_PROJECT.clone(), .String(v.clone()))
+    }
+    if p.seed is .Some(n) {
+        values.insert(PROV_SEED.clone(), .Number(n))
+    }
+    if p.settings is .Some(v) {
+        values.insert(PROV_SETTINGS.clone(), .String(v.clone()))
+    }
+    if p.source_revision is .Some(rev) {
+        values.insert(PROV_SOURCE_REVISION.clone(), .Hash(rev.bytes()))
+    }
+    if p.output_hash is .Some(h) {
+        values.insert(PROV_OUTPUT_HASH.clone(), .Hash(h))
+    }
+    if p.output_address is .Some(addr) {
+        if allow_native_address {
+            values.insert(PROV_OUTPUT_ADDRESS.clone(), .Address(addr))
+        } else {
+            values.insert(PROV_OUTPUT_ADDRESS_HASH.clone(), .Hash(addr.hash))
+            values.insert(PROV_OUTPUT_ADDRESS_CONTEXT.clone(), .Context(addr.context))
+        }
+    }
+    values.insert(PROV_INPUT_COUNT.clone(), .Number(p.inputs.len()))
+    for i in 0..p.inputs.len() {
+        let inp = p.inputs[i]
+        let base = "${PROV_PREFIX}input.$i"
+        values.insert("$base.path", .String(inp.path.clone()))
+        values.insert("$base.tag_count", .Number(inp.tags.len()))
+        for j in 0..inp.tags.len() {
+            values.insert("$base.tag.$j", .String(inp.tags[j].clone()))
+        }
+        if inp.address is .Some(addr) {
+            if allow_native_address {
+                values.insert("$base.address", .Address(addr))
+            } else {
+                values.insert("$base.address.hash", .Hash(addr.hash))
+                values.insert("$base.address.context", .Context(addr.context))
+            }
+        }
+        if inp.revision is .Some(rev) {
+            values.insert("$base.revision", .Hash(rev.bytes()))
+        }
+    }
+    let extra_keys: Vec<str> = []
+    for k in p.extra.keys_view() {
+        extra_keys.push(k.clone())
+    }
+    extra_keys.sort()
+    for k in extra_keys {
+        let .Some(v) = p.extra.get_cloned(k) else { continue }
+        if !allow_native_address {
+            match v {
+                .Binary(_) => fail Error.from_code(LORE_ERROR_CODE_NOT_SUPPORTED, "cannot encode binary extra provenance value '$k' for staged file/revision metadata")
+                .Address(_) => fail Error.from_code(LORE_ERROR_CODE_NOT_SUPPORTED, "cannot encode address extra provenance value '$k' for staged file/revision metadata")
+                _ => ()
+            }
+        }
+        values.insert("$PROV_EXTRA_PREFIX$k", move v)
+    }
+    values
+}
+
+/// Encodes `p` for Slice 4 text-based file and revision metadata setters.
+///
+/// `ContentAddress` fields are stored as `.Hash` + `.Context` pairs because Lore's text setters
+/// reject `.Address` and `.Binary` with `NotSupported` (9). Any `.Binary` or `.Address` entry in
+/// `p.extra` is likewise rejected with `NotSupported` (9).
+pub fn Provenance.to_file_metadata(p: Provenance) -> Map<str, MetadataValue> fails { Error } {
+    encode_provenance_map(p, false)?
+}
+
+/// Encodes `p` for `Tree.set_metadata`, using native `.Address` values and permitting `.Binary`
+/// and `.Address` values inside `p.extra`.
+pub fn Provenance.to_tree_metadata(p: Provenance) -> Map<str, MetadataValue> fails { Error } {
+    encode_provenance_map(p, true)?
+}
+
+/// Converts `p.inputs` into tagged Lore `FileDependency` edges for `Repository.add_file_dependencies`.
+pub fn Provenance.to_dependencies(p: Provenance) -> Vec<FileDependency> {
+    let deps: Vec<FileDependency> = Vec.with_capacity(p.inputs.len())
+    for i in 0..p.inputs.len() {
+        deps.push(p.inputs[i].to_dependency())
+    }
+    deps
+}
+
+priv fn req_prov_str(values: Map<str, MetadataValue>, key: str) -> str fails { Error } {
+    match values.get_view(key) {
+        .Some(.String(s)) => s.clone()
+        .Some(_) => fail invalid_arguments("provenance field '$key' must be a string")
+        .None => fail invalid_arguments("missing required provenance field '$key'")
+    }
+}
+
+priv fn opt_prov_str(values: Map<str, MetadataValue>, key: str) -> Option<str> fails { Error } {
+    match values.get_view(key) {
+        .Some(.String(s)) => .Some(s.clone())
+        .Some(_) => fail invalid_arguments("provenance field '$key' must be a string")
+        .None => .None
+    }
+}
+
+priv fn opt_prov_u64(values: Map<str, MetadataValue>, key: str) -> Option<u64> fails { Error } {
+    match values.get_view(key) {
+        .Some(.Number(n)) => .Some(n)
+        .Some(_) => fail invalid_arguments("provenance field '$key' must be a number")
+        .None => .None
+    }
+}
+
+priv fn opt_prov_hash(values: Map<str, MetadataValue>, key: str) -> Option<[u8; 32]> fails { Error } {
+    match values.get_view(key) {
+        .Some(.Hash(h)) => .Some(h)
+        .Some(_) => fail invalid_arguments("provenance field '$key' must be a 32-byte hash")
+        .None => .None
+    }
+}
+
+priv fn opt_prov_rev(values: Map<str, MetadataValue>, key: str) -> Option<RevisionId> fails { Error } {
+    match opt_prov_hash(values, key)? {
+        .Some(h) => .Some(RevisionId.from_bytes(h)?)
+        .None => .None
+    }
+}
+
+priv fn opt_prov_address(values: Map<str, MetadataValue>, base: str) -> Option<ContentAddress> fails { Error } {
+    match values.get_view(base) {
+        .Some(.Address(addr)) => return .Some(addr)
+        .Some(_) => fail invalid_arguments("provenance field '$base' must be a content address")
+        .None => ()
+    }
+    let h_key = "$base.hash"
+    let c_key = "$base.context"
+    let h_opt = values.get_view(h_key)
+    let c_opt = values.get_view(c_key)
+    match (h_opt, c_opt) {
+        (.None, .None) => .None
+        (.Some(.Hash(h)), .Some(.Context(c))) => .Some(ContentAddress { hash: h, context: c })
+        (.Some(_), .None) => fail invalid_arguments("provenance field '$h_key' is missing matching '$c_key'")
+        (.None, .Some(_)) => fail invalid_arguments("provenance field '$c_key' is missing matching '$h_key'")
+        _ => fail invalid_arguments("provenance address fields '$h_key'/'$c_key' must be hash and context")
+    }
+}
+
+/// Decodes a `Provenance` record from a metadata map (from either Slice 4 file/revision metadata
+/// or Slice 5 tree metadata). Returns `.None` when `"provenance.schema"` is absent.
+///
+/// Non-`provenance.*` keys (such as `"message"`, `"created-by"`, and `"dependencies"`) are ignored.
+pub fn Provenance.from_metadata(values: Map<str, MetadataValue>) -> Option<Provenance> fails { Error } {
+    let schema = match values.get_view(PROV_SCHEMA) {
+        .Some(.Number(n)) => n
+        .Some(_) => fail invalid_arguments("provenance field '$PROV_SCHEMA' must be a number")
+        .None => return .None
+    }
+    if schema != PROVENANCE_SCHEMA_VERSION {
+        fail invalid_arguments("unsupported provenance schema version $schema; expected $PROVENANCE_SCHEMA_VERSION")
+    }
+    let output = req_prov_str(values, PROV_OUTPUT)?
+    let generator = req_prov_str(values, PROV_GENERATOR)?
+    let generator_version = opt_prov_str(values, PROV_GENERATOR_VERSION)?
+    let project = opt_prov_str(values, PROV_PROJECT)?
+    let seed = opt_prov_u64(values, PROV_SEED)?
+    let settings = opt_prov_str(values, PROV_SETTINGS)?
+    let source_revision = opt_prov_rev(values, PROV_SOURCE_REVISION)?
+    let output_hash = opt_prov_hash(values, PROV_OUTPUT_HASH)?
+    let output_address = opt_prov_address(values, PROV_OUTPUT_ADDRESS)?
+    let input_count = opt_prov_u64(values, PROV_INPUT_COUNT)? ?? 0
+    let inputs: Vec<ProvenanceInput> = Vec.with_capacity(input_count)
+    for i in 0..input_count {
+        let base = "${PROV_PREFIX}input.$i"
+        let path = req_prov_str(values, "$base.path")?
+        let tag_count = opt_prov_u64(values, "$base.tag_count")? ?? 0
+        let tags: Vec<str> = Vec.with_capacity(tag_count)
+        for j in 0..tag_count {
+            tags.push(req_prov_str(values, "$base.tag.$j")?)
+        }
+        let address = opt_prov_address(values, "$base.address")?
+        let revision = opt_prov_rev(values, "$base.revision")?
+        inputs.push(ProvenanceInput { path, tags, address, revision })
+    }
+    let extra_keys: Vec<str> = []
+    for k in values.keys_view() {
+        if k.starts_with(PROV_EXTRA_PREFIX) {
+            extra_keys.push(k.clone())
+        }
+    }
+    extra_keys.sort()
+    let extra = Map.new<str, MetadataValue>()
+    let prefix_len = PROV_EXTRA_PREFIX.len()
+    for k in extra_keys {
+        let sub = k[prefix_len..k.len()].clone()
+        if sub.is_empty() {
+            fail invalid_arguments("provenance extra metadata key must not be empty")
+        }
+        if values.get_cloned(k) is .Some(v) {
+            extra.insert(sub, move v)
+        }
+    }
+    let record = Provenance {
+        schema_version: schema
+        output
+        generator
+        generator_version
+        project
+        seed
+        settings
+        source_revision
+        output_hash
+        output_address
+        inputs
+        extra
+    }
+    record.validate()?
+    .Some(record)
+}
+
+/// Decodes a `Provenance` record attached to `rev`'s metadata, if present.
+pub fn Provenance.from_revision(rev: Revision) -> Option<Provenance> fails { Error } {
+    Provenance.from_metadata(rev.metadata)?
+}
+
+/// Stages typed provenance metadata on `provenance.output`, registers tagged Lore dependency edges
+/// from `provenance.inputs`, and (unless disabled in `options`) stages the same record for the
+/// next committed revision.
+///
+/// The output file and any dependency targets must already be staged or tracked in `repo`.
+pub fn Repository.stage_provenance(repo: Repository, provenance: Provenance, options: Provenance.WriteOptions = Provenance.WriteOptions {}) needs { Capi, Sys } fails { Error } {
+    let meta = provenance.to_file_metadata()?
+    let deps = provenance.to_dependencies()
+    repo.set_file_metadata([provenance.output.clone()], meta)?
+    if !deps.is_empty() {
+        repo.add_file_dependencies(provenance.output, deps, options.force_dependencies)?
+    }
+    if options.attach_to_revision {
+        repo.set_revision_metadata(meta)?
+    }
+}
+
+/// Reads and decodes typed provenance metadata stored on `path` at `revision` (or the working
+/// view when `.None`). Returns `.None` when no provenance record is attached.
+pub fn Repository.file_provenance(repo: Repository, path: str, revision: Option<RevisionSpecifier> = .None) -> Option<Provenance> needs { Capi, Sys } fails { Error } {
+    let values = repo.file_metadata_list(path, revision)?
+    Provenance.from_metadata(values)?
+}
+
+/// Reads and decodes typed provenance metadata stored on `revision` (or the working view when
+/// `.None`). Returns `.None` when no provenance record is attached.
+pub fn Repository.revision_provenance(repo: Repository, revision: Option<RevisionSpecifier> = .None) -> Option<Provenance> needs { Capi, Sys } fails { Error } {
+    let values = repo.revision_metadata(revision)?
+    Provenance.from_metadata(values)?
+}

@@ -1,0 +1,188 @@
+/// Minimal demonstration in the shape of bloodshot (NOT the real bloodshot renderer).
+///
+/// Synthesizes a deterministic scene description and a 256x256 RGB PPM frame in memory, commits
+/// them with typed provenance (once in memory via `commit_batch`, and once via `stage_provenance`
+/// with native Lore dependency edges), then reads everything back and verifies byte-for-byte
+/// equality and exact provenance round-trip fidelity.
+///
+///   bloodshot SCRATCH_DIR
+namespace bloodshot
+
+priv const WHO: str = "bloodshot-demo@blood-lore.invalid"
+priv const SCENE_PATH: str = "scenes/orbit.scene"
+priv const FRAME_PATH: str = "renders/frame_0001.ppm"
+priv const WIDTH: u64 = 256
+priv const HEIGHT: u64 = 256
+priv const SEED: u64 = 4242
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: bloodshot SCRATCH_DIR")
+        return 2
+    }
+    provide { lore.Live } {
+        try {
+            run(args[0])?
+            lore.shutdown()?
+            0
+        } catch {
+            lore.Error { code, kind, message, trace } => {
+                let err = lore.Error { code, kind, message, trace }
+                complain("$err")
+            }
+            CheckFailed { what } => complain("verification failed: $what")
+            _ => ?
+        }
+    }
+}
+
+priv struct CheckFailed { what: str }
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodshot-demo: $why")
+    1
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn check(cond: bool, what: str) fails { CheckFailed } {
+    if !cond {
+        fail CheckFailed { what: what.clone() }
+    }
+}
+
+priv fn scene_text() -> str {
+    "scene orbit {\n  seed = $SEED\n  resolution = ${WIDTH}x${HEIGHT}\n  samples = 16\n  camera = (0, 1.2, 4.0) -> (0, 0, 0)\n  sphere = (0, 0, 0) r=0.85 albedo=(0.82, 0.24, 0.20)\n  light = (2.5, 3.0, 2.0) intensity=1.4\n}\n"
+}
+
+/// Deterministic 256x256 binary PPM (P6) shaded sphere over a dark gradient.
+priv fn render_frame(seed: u64) -> Vec<u8> {
+    let header = std.bytes.of_str("P6\n$WIDTH $HEIGHT\n255\n")
+    let out = Vec.with_capacity<u8>(header.len() + WIDTH * HEIGHT * 3)
+    for b in header {
+        out.push(b)
+    }
+    let mix = (seed & 0xFF).to_i64()
+    for y in 0..HEIGHT {
+        let dy = y.to_i64() - 128
+        for x in 0..WIDTH {
+            let dx = x.to_i64() - 128
+            let d2 = dx * dx + dy * dy
+            let r: u8 = 0
+            let g: u8 = 0
+            let b: u8 = 0
+            if d2 <= 74 * 74 {
+                // Simple integer Lambertian-like shading on a unit-ish sphere.
+                let shade = 255 - ((d2 * 180) / (74 * 74))
+                let light = ((dx * -3 + dy * -4 + 520) * shade) / 1400
+                let clamped = if light < 24 { 24 } else if light > 255 { 255 } else { light }
+                r = clamped.to_u8()
+                g = ((clamped * 32) / 100).to_u8()
+                b = ((clamped * 26) / 100).to_u8()
+            } else {
+                let bg = 14 + (y.to_i64() * 26) / HEIGHT.to_i64()
+                let ring = if ((dx + dy + mix) % 32) == 0 { 8 } else { 0 }
+                r = (bg + ring).to_u8()
+                g = (bg + 2 + ring).to_u8()
+                b = (bg + 6 + ring).to_u8()
+            }
+            out.push(r)
+            out.push(g)
+            out.push(b)
+        }
+    }
+    out
+}
+
+priv fn run(root: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, CheckFailed
+} {
+    say("bloodshot-demo (minimal deterministic demo in the shape of bloodshot)")?
+    let scene = scene_text()
+    let scene_bytes = std.bytes.of_str(scene)
+    let frame_bytes = render_frame(SEED)
+    let settings = "width=$WIDTH,height=$HEIGHT,samples=16,pattern=orbit"
+    let base_prov = lore.Provenance {
+        output: FRAME_PATH
+        generator: "bloodshot-demo"
+        generator_version: .Some("0.1.0")
+        project: .Some(SCENE_PATH)
+        seed: .Some(SEED)
+        settings: .Some(settings)
+        inputs: [lore.ProvenanceInput.of(SCENE_PATH, ["scene"])]
+    }
+    let config = lore.Repository.Config { identity: .Some(WHO), offline: true }
+
+    // Part 1: Commit scene + generated frame purely from memory (one revision, empty working tree).
+    let mem_dir = "$root/memory"
+    std.sys.Fs.make_dir_all(mem_dir)?
+    let mem_repo = lore.Repository.create(mem_dir, lore.Repository.CreateOptions {
+        name: "bloodshot-memory"
+        config: config.clone()
+    })?
+    let batch = mem_repo.commit_batch(
+        "Render frame_0001 from orbit.scene",
+        [
+            lore.BatchFile.text(SCENE_PATH, scene),
+            lore.BatchFile.of(FRAME_PATH, frame_bytes),
+        ],
+        lore.BatchOptions {
+            base: .Empty
+            provenance: .Some(base_prov)
+        },
+    )?
+    let .Some(final_prov) = batch.provenance else {
+        fail CheckFailed { what: "commit_batch did not return finalized provenance" }
+    }
+    let .Some(frame_entry) = batch.file(FRAME_PATH) else {
+        fail CheckFailed { what: "missing frame entry in batch result" }
+    }
+    let .Some(scene_entry) = batch.file(SCENE_PATH) else {
+        fail CheckFailed { what: "missing scene entry in batch result" }
+    }
+    check(!std.sys.Fs.exists("${mem_repo.path}/$SCENE_PATH")?, "scene leaked into working tree")?
+    check(!std.sys.Fs.exists("${mem_repo.path}/$FRAME_PATH")?, "frame leaked into working tree")?
+
+    let rev_spec = lore.RevisionSpecifier.id(batch.revision.id)
+    let read_scene = mem_repo.read_file(SCENE_PATH, .Some(rev_spec.clone()))?
+    let read_frame = mem_repo.read_file(FRAME_PATH, .Some(rev_spec.clone()))?
+    check(read_scene == scene_bytes, "in-memory scene read-back mismatch")?
+    check(read_frame == frame_bytes, "in-memory frame read-back mismatch")?
+    let read_prov = mem_repo.revision_provenance(.Some(rev_spec))?
+    check(read_prov == .Some(final_prov.clone()), "in-memory revision provenance mismatch")?
+    say("ok   in-memory batch: rev ${batch.revision.number} ${batch.revision.id} (2 files, 0 on disk)")?
+    say("     scene: ${scene_bytes.len()} bytes, addr ${scene_entry.address}")?
+    say("     frame: ${frame_bytes.len()} bytes, addr ${frame_entry.address}")?
+    say("     verified: frame + scene byte-for-byte, revision provenance exact match")?
+
+    // Part 2: Staged working-tree commit with per-file provenance + native Lore dependency edges.
+    let staged_dir = "$root/staged"
+    std.sys.Fs.make_dir_all("$staged_dir/scenes")?
+    std.sys.Fs.make_dir_all("$staged_dir/renders")?
+    let staged_repo = lore.Repository.create(staged_dir, lore.Repository.CreateOptions {
+        name: "bloodshot-staged"
+        config
+    })?
+    std.sys.write_text("${staged_repo.path}/$SCENE_PATH", scene)?
+    std.sys.Fs.write("${staged_repo.path}/$FRAME_PATH", frame_bytes)?
+    let _ = staged_repo.stage([SCENE_PATH, FRAME_PATH])?
+    staged_repo.stage_provenance(final_prov)?
+    let staged_rev = staged_repo.commit("Render frame_0001 with dependency edge")?
+
+    let s_spec = lore.RevisionSpecifier.id(staged_rev.id)
+    let staged_file_prov = staged_repo.file_provenance(FRAME_PATH, .Some(s_spec.clone()))?
+    let staged_rev_prov = staged_repo.revision_provenance(.Some(s_spec.clone()))?
+    check(staged_file_prov == .Some(final_prov.clone()), "staged file provenance mismatch")?
+    check(staged_rev_prov == .Some(final_prov.clone()), "staged revision provenance mismatch")?
+    let fwd = staged_repo.file_dependencies([FRAME_PATH], lore.DependencyOptions { revision: .Some(s_spec.clone()) })?
+    check(fwd.len() == 1 && fwd[0].path == SCENE_PATH && fwd[0].tags == ["scene"], "forward dependency edge mismatch")?
+    let rev_deps = staged_repo.file_dependencies([SCENE_PATH], lore.DependencyOptions { revision: .Some(s_spec.clone()), reverse: true })?
+    check(rev_deps.len() == 1 && rev_deps[0].path == FRAME_PATH, "reverse dependency edge mismatch")?
+    check(staged_repo.read_file(FRAME_PATH, .Some(s_spec))? == frame_bytes, "staged frame read-back mismatch")?
+    say("ok   staged provenance: rev ${staged_rev.number} ${staged_rev.id}")?
+    say("     dependency edge: $FRAME_PATH -> $SCENE_PATH [scene] (reverse lookup confirmed)")?
+    say("     verified: frame byte-for-byte, file + revision provenance exact match")?
+}

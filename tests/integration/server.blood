@@ -65,6 +65,7 @@ priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lo
     check_two_writer_conflict(base, remote)?
     check_remote_branches(base, remote)?
     check_server_storage_and_trees(base, remote)?
+    check_server_phase2(base, remote)?
     check_open_server_locks(base, remote)?
     check_open_server_auth(base, remote)?
     check_mounts(base, remote)?

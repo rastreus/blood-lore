@@ -1,0 +1,7 @@
+/// Minimal demonstration in the shape of bloodshot (not the real bloodshot renderer).
+Package {
+    name: "bloodshot"
+    entry: "bloodshot.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep { name: "lore", allow_ffi: true, caps: [] }]
+}
