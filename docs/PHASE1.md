@@ -233,6 +233,65 @@ Verified 2027-01-01 with Blood 0.0.30, Lore 0.16.0+3224 and loopback loreserver 
 - Offline branch and repository reads returned built-in names. All four set/clear operations failed with `111 No remote configured` (`NoRemote`). An offline open of a configured clone also refused a branch write. The binding propagates Lore’s error and trace.
 - After pushing through main@3, a fresh clone matched the full main@2 revision map, the frame map including graph data, all typed values and both tagged edges. The writer set branch and repository values directly on the server after push. The clone read them, selectively cleared seed while keeping scene, then cleared all user keys. Another fresh clone confirmed scene was gone from both scopes.
 
+## Slice 5 revision trees and direct content access
+
+The manual port follows `lore-swift`'s `ContentStore.swift`, `RevisionTree.swift`, and `Repository+Contents.swift`. Both `ContentStore` and `Tree` are `linear struct` handles: callers must consume them via `close` or `close_quiet`, so a handle cannot leak or be used after close. Blood's borrow/linear checker enforces handle cleanup on every `?` exit path.
+
+### Public API surface
+
+| Module | Types & functions |
+| --- | --- |
+| Content store (`lore/storage.blood`) | `ContentHash` (`from_bytes`, `from_hex`, `from_revision_id`, `bytes`, `to_hex`, `is_zero`, `Show`), `ContentChunk`, `ByteRange`, `ContentStore` (linear), `KeyType` (all 10 variants), `OpenOptions`, `PutOptions`, `PutResult`, `GetOptions`, `PublishedContent`, `SwapResult`, `Entry`, `ObliterationResult`. |
+| | `Repository.open_store`, `ContentStore.open_in_memory`, `ContentStore.close`, `ContentStore.close_quiet`, `ContentStore.flush`. |
+| | Immutable: `put`, `put_file`, `stored_content`, `get_into`, `get`, `get_chunks`, `get_file`, `copy_content` (renamed from `copy` because Blood reserves `copy`), `upload`, `obliterate`. |
+| | Published (resolved): `publish`, `publish_file`, `get_published`, `get_published_into`, `get_published_chunks`, `get_published_file`. |
+| | Mutable KV: `mutable_load`, `mutable_store`, `compare_and_swap`, `mutable_list`. |
+| Revision trees (`lore/tree.blood`) | `Tree` (linear), `NodeId` (`root()`), `StagedAction` (`from_raw`, `Show`), `Node`, `Entry`, `WalkOptions`, `ResolvedPath`, `Info`, `Parent`, `NewNode` (`directory`, `file`), `Modification`, `Move`, `CommitOptions`. |
+| | Load/close: `Repository.load_tree`, `Repository.load_empty_tree`, `ContentStore.load_tree`, `ContentStore.load_empty_tree`, `Tree.close`, `Tree.close_quiet`. |
+| | Read/walk (no checkout): `info`, `resolve`, `node`, `path`, `children`, `lookup`, `walk` (deterministic pre-order depth-first sorted by `name`), `list`, plus one-shot `Repository.{walk_tree,list_tree,tree_node}`. |
+| | Edit/metadata/commit: `add` (with `.Entry(idx)` batch parent chaining and reserved mode-bit check), `delete`, `modify`, `move_nodes`, `metadata`, `metadata_value`, `set_metadata` (all 7 `MetadataValue` variants including `.Binary` and `.Address`), `clear_metadata`, `commit`. |
+| Repository contents (`lore/contents.blood`) | `FileHash`, `StoredContent`, `ObliterationResult`. |
+| | `content_hashes`, `stored_content`, `stored_content_at`, `write_contents`, `write_contents_at`, `obliterate`, `obliterate_at`. |
+| | Direct reads: `read_file`, `read_file_into`, `read_file_chunks`, `read_content`, `read_content_into`, `read_content_chunks`. |
+| Errors & events | Added `Error.Kind` variants `InvalidAddress` (5), `InvalidNodeHierarchy` (8), `PayloadNotFound` (81), `Oversized` (118). Added `memchr` to `lore/package.blood` (`Sys.byte_ptr`) to pass stationary slice pointers with zero `std.Unsafe`. Extended `receive` with all Slice 5 `texts_at`, `blob_offset`, and `trace_offset` entries and 32 KiB stack-buffered `send_remote_bytes`. |
+
+### Stationary buffers and honest copy accounting
+
+No C shims and no `std.Unsafe` were added. Where Lore borrows caller memory (`lore_bytes_t` / `lore_bytes_mut_t`), `slice_ptr` obtains the slice start pointer via C11 `memchr(s, s[0], 1)` and `keep_bytes` / `keep_mut_bytes` pin the buffer past `Pump.each` through `LORE_EVENT_END`.
+
+| Path | Blood copies / allocations | Why |
+| --- | --- | --- |
+| `put`, `publish` | **0 payload copies** | Passes stationary `Bytes { ptr, len }` straight to Lore and pins until `LORE_EVENT_END`. |
+| `put_file`, `publish_file`, `get_file`, `get_published_file`, `write_contents{,_at}` | **0 Blood payload copies** | Lore reads/writes the filesystem directly. |
+| `get_into`, `get_published_into`, `read_file_into`, `read_content_into` | **0 pipe payload copies** | Lore writes directly into caller's `mut dest` via `BytesMut`; rejects undersized or empty `dest` with `Oversized` (118). |
+| `get`, `read_file`, `read_content` | **1 allocation, 0 pipe payload copies** | Queries fragment/node size first, allocates one `Vec<u8>`, then calls `get_into`. |
+| `get_chunks`, `get_published_chunks`, `read_file_chunks`, `read_content_chunks`, `get_published` | **1 pipe copy per chunk** | `receive` streams Lore's leaf fragment through a 32 KiB stack buffer into the pipe (no heap copy inside `receive`); `next()` allocates one `Vec<u8>` per chunk (`get_published` pre-sizes once on `GET_HEADER` and copies chunks into it). |
+| `Tree.set_metadata` (`.Binary`) | **1 owned copy (`pinned_blobs`)** | Copies binary metadata values into `pinned_blobs` so every payload stays stationary in contiguous memory across the async call through `LORE_EVENT_END` (revision metadata is capped at 1 MiB by Lore). |
+
+### Binary and address metadata finding
+
+Lore 0.16.0's `lore_revision_tree_metadata_set` accepts the tagged `lore_metadata_t` union directly, so **`Tree.set_metadata` / `Tree.metadata` round-trip all 7 `MetadataValue` variants including raw `.Binary` bytes and `.Address`** (verified offline and across `push` + `clone` on `loreserver`). Slice 4's text-based `Repository.set_revision_metadata` and `Repository.set_file_metadata` keep their `NotSupported` (9) rejection for `.Binary` and `.Address`, because Lore interprets binary text input there as a filesystem path and Lore 0.16.0 exposes no raw-bytes file-metadata setter.
+
+### Verified Lore 0.16.0 behaviors (Slice 5)
+
+Verified 2027-01-01 with Blood 0.0.30, Lore 0.16.0+3224, and loopback `loreserver` 0.16.0 (`tests/integration/storage.blood`):
+
+- **4 MiB chunked transfer**: `ContentStore.open_in_memory` stored 4 MiB (`4 * 1024 * 1024` bytes) of deterministic xorshift32 bytes, read it back byte-identical via `get`, range `get_into` (`offset: 1500000, length: 131072`), and streaming `get_chunks` (47 chunks in memory; 52 chunks over loopback clone). Undersized and empty destination buffers failed with `Oversized` (118) with source traces copied; past-end offsets failed with `InvalidArguments`.
+- **Empty `dest` guard**: `lore.h` treats `BytesMut { ptr: 0, len: 0 }` as "no buffer supplied" (switching to `GET_DATA` delivery), so `get_into` / `get_published_into` check `stored_content_result` and fail `Oversized` (118) when `dest` is empty and the requested range is non-empty.
+- **`Tree.resolve` missing path**: returned `code 3 (Kind.InvalidArguments): invalid arguments: path does not resolve to a node`. `Tree.lookup` maps that message (plus `NodeNotFound`, `FileNotFound`, `InvalidPath`) to `.None`.
+- **Tree node context vs stored address on `obliterate_at`**: `Tree.add` assigns a fresh `file_id` context to the node even when `store.put` used a zero context. `read_file`, `read_content`, `write_contents`, and `stored_content_at` all match across contexts by hash, whereas `obliterate_at(node.address)` failed with `AddressNotFound` (80) and required the exact stored `(hash, context)` address (`same=false, node_err=true`).
+- **`Tree.commit` identity**: `Tree.commit` with `identity: .None` left `created-by` unset (`<none>`).
+- **`push` after `Tree.commit` before `sync`**: `Tree.commit` advances the branch in the store while leaving the working copy on `main@1`. Calling `writer.push()` immediately returned `already_pushed=true` with neither `r1` nor `r2` as the sent revision. Calling `writer.sync(SyncOptions { revision: .Some(RevisionSpecifier.id(r2.id)) })` before `writer.push()` pushed `main@2` cleanly.
+- **Cloned repositories and remote `ContentStore`**:
+  - On a clone at `main@2`, local-only `list_tree(main@1)` failed with `code 3 (InvalidArguments): parent node id is unknown or not a directory`; opening `clone_v2.open_store(.{ remote: .Some(remote) })` and calling `load_tree(main@1)` walked `main@1` cleanly (`len=1 ok=true`) without checking it out.
+  - On a clone at `main@2`, `media/big.bin` existed on disk (4,194,304 bytes) and `stored_content("media/big.bin")` reported `match_made=true` with `payload_size=2080` (fragment list/header, not leaf payloads). Local-only `read_file("media/big.bin")` failed with `code 80 (AddressNotFound)`, whereas reading through a remote-backed `ContentStore` (`open_store(.{ remote: .Some(remote) })`) returned all 4 MiB byte-identical (whole, 64 KiB range, and 52 streaming chunks).
+  - On a clone at `main@1` (working copy lacking `media/big.bin`), a remote-backed `ContentStore` fetched `media/big.bin` straight from `loreserver` by address, byte-identical.
+  - Both `.Binary` and `.Address` revision metadata written via `Tree.set_metadata` survived `push` and `clone`.
+- **Two-writer and stopped-server regressions**: all untouched existing cases in `tests/integration/server.blood` stayed green.
+
 ### Handoff
 
-Next implement Slice 5 revision trees and direct content store access. Start with handle lifetimes, per-entry results and stationary buffers through COMPLETE. Then cover Slice 6 locks, notifications and authentication, followed by Slice 7 links, layers, shared stores, service and maintenance. Phase 2 can reuse the typed records and graph for in-memory commits and higher-level provenance helpers.
+Remaining roadmap order:
+1. **Slice 6**: locks, notifications, and authentication.
+2. **Slice 7**: links, layers, shared-store management, background service, and maintenance.
+3. **Phase 2**: higher-level in-memory commits and provenance helpers, with `bloodshot` and `blood-sound` integration demos.

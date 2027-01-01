@@ -1,6 +1,6 @@
 ---
 name: blood-lore
-description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, walk revision trees or read/write content directly via ContentStore without a checkout, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
 ---
 
 # Using `blood-lore`
@@ -17,7 +17,7 @@ Not affiliated with or endorsed by Epic Games.
 
 ## Add the dependency
 
-`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later.
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later. For revision trees and direct content store access use `e914f4f4f4aff922ba81db421bc18d3cf2d99d5a` or later.
 
 ```sh
 blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
@@ -296,16 +296,57 @@ Plain variants: `repo.push(options)`, `lore.Repository.clone_from(url, path, opt
 - `RevisionSpecifier.id(rev.id)` -> full 64-char hex hash
 - `RevisionSpecifier { raw: "main@<prefix>" }` -> passed directly to Lore
 
+### Revision trees and direct content store access (Slice 5)
+
+`ContentStore` and `Tree` are `linear struct` handles: close them on every path with `close` or `close_quiet`.
+
+```blood
+fn write_and_walk_direct(repo: lore.Repository, bytes: Vec<u8>) -> Vec<u8> needs {
+    lore.Capi, lore.Sys
+} fails { lore.Error } {
+    let store = repo.open_store()?
+    let rev_opt: Option<lore.Revision> = .None
+    let err: Option<lore.Error> = try {
+        let put = store.put(bytes, repo.id)?
+        let tree = store.load_tree()?
+        let terr: Option<lore.Error> = try {
+            let _ = tree.add([
+                lore.Tree.NewNode.directory("media", .Node(lore.Tree.NodeId.root())),
+                lore.Tree.NewNode.file("asset.bin", .Entry(0), put.address, bytes.len()),
+            ])?
+            let meta = Map.new<str, lore.MetadataValue>()
+            meta.insert("raw", .Binary([0, 1, 2, 255]))
+            meta.insert("asset", .Address(put.address))
+            tree.set_metadata(meta)?
+            rev_opt = .Some(tree.commit(lore.Tree.CommitOptions { message: .Some("Direct media commit") })?)
+            .None
+        } catch { e => .Some(e) }
+        lore.Tree.close_quiet(move tree)
+        terr
+    } catch { e => .Some(e) }
+    lore.ContentStore.close_quiet(move store)
+    if move err is .Some(e) { fail e }
+    let .Some(rev) = rev_opt else { fail lore.Error.from_code(-1, "missing revision") }
+    let spec = lore.RevisionSpecifier.id(rev.id)
+    let _ = repo.list_tree(.Some(spec.clone()))?
+    repo.read_file("media/asset.bin", .Some(spec))?
+}
+```
+
+- **No checkout required:** `repo.list_tree(spec, prefix, opts)`, `repo.walk_tree(...)`, `repo.tree_node(path, spec)`, `repo.read_file(path, spec, range)`, `repo.read_file_into(path, mut dest, offset, spec)`, and `repo.read_file_chunks(...)` inspect trees and bytes directly. On a cloned repository, open `repo.open_store(lore.ContentStore.OpenOptions { remote: .Some(remote_url) })` to walk other revisions or fetch payloads the local clone only holds as headers.
+- **After `Tree.commit`:** the working copy stays on the previous revision. Call `repo.sync(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.id(rev.id)) })` before `repo.push()` so the push sends the new revision.
+- **Binary & address metadata:** `Tree.set_metadata` accepts all 7 `MetadataValue` variants including raw `.Binary` and `.Address`. The Slice 4 text setters (`set_revision_metadata`, `set_file_metadata`) still reject `.Binary` and `.Address` with `.NotSupported` (9).
+- **Direct store operations:** `ContentStore.open_in_memory()` / `repo.open_store()` expose `put`, `put_file`, `get`, `get_into`, `get_chunks`, `get_file`, `copy_content`, `upload`, `obliterate`, `publish` / `get_published*`, `mutable_load` / `mutable_store` / `compare_and_swap` / `mutable_list`, and `flush`. Repository helpers also expose `content_hashes`, `stored_content{,_at}`, `write_contents{,_at}`, and `obliterate{,_at}`. Note that `obliterate_at` requires the exact stored `(hash, context)` address, not the synthesized `file_id` context assigned by `Tree.add`.
+
 ### Roadmap (not yet in the high-level Blood API)
 
 Do not document or call these as high-level `lore.*` functions yet:
 
 | Phase / Slice | Scope |
 | --- | --- |
-| Phase 1 Slice 5 | Revision trees and direct content store access |
 | Phase 1 Slice 6 | Locks, notifications, authentication |
 | Phase 1 Slice 7 | Links, layers, shared-store management, background service, maintenance |
-| Phase 2 | Provenance layer and true in-memory commits (no working tree) |
+| Phase 2 | Higher-level provenance helpers, in-memory commits, and `bloodshot`/`blood-sound` demos |
 
 ## Performance guidance
 
@@ -316,7 +357,8 @@ Grounded in how the binding works — measure your own workload before optimizin
 - **Reuse `Repository` handles.** `Repository.open` runs an offline status read on every call to validate the path and cache `RepositoryId`. Open once per session and pass the handle around.
 - **Tune `event_interval_ms` and keep callbacks cheap.** Events cross from Lore's worker thread to the caller over an OS pipe via `receive`, and `*_with` invokes your closure on the caller thread as frames are read. Raise `Repository.Config.event_interval_ms` (for example `50`–`250`; `0` lets Lore choose) for large transfers, and never block or run heavy I/O inside the callback — falling behind fills the pipe buffer and stalls Lore's thread. Leave `configure_logging` at `LORE_LOG_LEVEL_NONE` outside diagnostics.
 - **Cap concurrency when needed.** Set `Repository.Config.max_connections` to limit parallel storage connections (`None` uses Lore's default).
-- **Generated content.** Today, write outputs once and batch-stage with `scan: false` per render/export pass. True in-memory commits that skip disk staging are roadmap (Phase 2).
+- **Prefer direct `ContentStore` and `Tree` calls for large media.** `put`, `put_file`, `get_into`, `get_file`, and `write_contents` avoid Blood payload copies (stationary pointers pinned until `LORE_EVENT_END`). `get` / `read_file` allocate once and use `get_into`. `get_chunks` / `read_file_chunks` stream leaf fragments through a 32 KiB stack buffer inside `receive` (one `Vec<u8>` allocated per chunk on the caller thread). `Tree.set_metadata` makes one owned copy of `.Binary` payloads (`pinned_blobs`) for the call.
+- **Generated content.** Use `ContentStore.put` + `Tree` for commits that skip the working tree (then `sync` before `push`), or write outputs once and batch-stage with `scan: false`.
 
 ## Error handling
 

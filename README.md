@@ -17,7 +17,7 @@ Lore is the open source version control system from Epic Games, built for projec
 | Lore, repackaged for Blood | 0.16.0 | `lore/package.blood`, by SHA-256 |
 | Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
 
-Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata and tagged file dependencies.
+Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata, tagged file dependencies, revision trees and direct content store access.
 
 For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
 
@@ -28,7 +28,7 @@ You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools a
 Add the package, pinned to this commit or a later one:
 
 ```sh
-blood pkg add github:rastreus/blood-lore@e8e92307fb076b3ef7ecde4046c1373739bc47eb --path lore --allow-ffi --allow-callback blood_lore_event
+blood pkg add github:rastreus/blood-lore@e914f4f4f4aff922ba81db421bc18d3cf2d99d5a --path lore --allow-ffi --allow-callback blood_lore_event
 ```
 
 `--allow-ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. Add `caps: [.Fs, .Stdio]` to `package.blood` for this `main.blood`:
@@ -112,6 +112,34 @@ if !synced.server_answered { std.sys.Stdio.eprintln("No server. Using local hist
 
 An online `sync` succeeds even when the server can't be reached, so check `server_answered`. Push and clone fail with `Disconnected` instead.
 
+### Walk trees and read or write bytes directly
+
+```blood
+let store = repo.open_store()?
+let data: Vec<u8> = [1, 2, 3, 4]
+let rev_opt: Option<lore.Revision> = .None
+let err: Option<lore.Error> = try {
+    let put = store.put(data, repo.id)?
+    let tree = store.load_tree()?
+    let terr: Option<lore.Error> = try {
+        let _ = tree.add([lore.Tree.NewNode.file("blob.bin", .Node(lore.Tree.NodeId.root()), put.address, data.len())])?
+        rev_opt = .Some(tree.commit(lore.Tree.CommitOptions { message: .Some("Direct blob commit") })?)
+        .None
+    } catch { e => .Some(e) }
+    lore.Tree.close_quiet(move tree)
+    terr
+} catch { e => .Some(e) }
+lore.ContentStore.close_quiet(move store)
+if move err is .Some(e) { fail e }
+if move rev_opt is .Some(rev) {
+    let entries = repo.list_tree(.Some(lore.RevisionSpecifier.id(rev.id)))?
+    let back = repo.read_file("blob.bin", .Some(lore.RevisionSpecifier.id(rev.id)))?
+    let _ = (entries.len(), back.len())
+}
+```
+
+Both `ContentStore` and `Tree` are `linear` handles: close them on every path. `put` and `get_into` pass stationary buffers straight to Lore with zero payload copies, `get` / `read_file` allocate once using `get_into`, and `get_chunks` / `read_file_chunks` stream leaf fragments. `Tree.set_metadata` accepts all 7 `MetadataValue` variants including raw `.Binary` and `.Address`. See [Slice 5](docs/PHASE1.md#slice-5-revision-trees-and-direct-content-access) for copy accounting and verified clone/remote behavior.
+
 ### Record how an asset was made
 
 The [worked render example](skill/SKILL.md#provenance-commits-for-generated-assets) stages a frame, writes a typed record with `set_file_metadata` and `set_revision_metadata`, and calls `add_file_dependencies` to link the frame to its scene. The next commit consumes the revision record. Pass a revision ID when reading back an older render.
@@ -165,8 +193,8 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
    2. **Done:** push, clone and sync, with progress and logs
    3. **Done:** revisions, history, diffs, branches and merges
    4. **Done:** metadata and dependencies
-   5. **Next:** revision trees and the content store
-   6. locks, notifications and authentication
+   5. **Done:** revision trees and direct content store access
+   6. **Next:** locks, notifications and authentication
    7. links, layers, shared stores, the background service and maintenance
 2. **Provenance and in-memory commits.** Record how a file was made, and commit bytes that never touch a working tree.
 3. **Integration demos** with bloodshot and blood-sound.

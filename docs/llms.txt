@@ -1,6 +1,6 @@
 # blood-lore
 
-> Blood 0.0.30 bindings for Lore 0.16.0, Epic Games' open source version control system for code and large binary assets. They call Lore's C library directly. Not affiliated with or endorsed by Epic Games.
+> Blood 0.0.30 bindings for Lore 0.16.0, Epic Games' open source version control system for code and large binary assets. They call Lore's C library directly, including revision trees and direct content store access. Not affiliated with or endorsed by Epic Games.
 
 Runs on Apple silicon Macs with macOS 15 or later and Xcode Command Line Tools.
 
