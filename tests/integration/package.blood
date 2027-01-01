@@ -3,6 +3,6 @@
 Package {
     name: "integration"
     entry: "integration.main"
-    caps: [.Env, .Stdio, .Fs]
+    caps: [.Env, .Stdio, .Fs, .Scheduler]
     deps: [Dep { name: "lore", allow_ffi: true, caps: [] }]
 }

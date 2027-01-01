@@ -1,0 +1,45 @@
+namespace lore
+
+test "branch notifications need their identifiers" {
+    for tag in [LORE_EVENT_NOTIFICATION_BRANCH_CREATED, LORE_EVENT_NOTIFICATION_BRANCH_DELETED, LORE_EVENT_NOTIFICATION_BRANCH_PUSHED] {
+        assert decode_notification(blank_event(tag)).is_none()
+    }
+    let created = blank_event(LORE_EVENT_NOTIFICATION_BRANCH_CREATED)
+    fill_seq(mut created.data, 0, 16, 1)
+    let branch = BranchId.from_bytes(created.data[0..16])?
+    assert decode_notification(created) == .Some(.BranchCreated { branch })
+    let deleted = blank_event(LORE_EVENT_NOTIFICATION_BRANCH_DELETED)
+    fill_seq(mut deleted.data, 0, 16, 1)
+    assert decode_notification(deleted) == .Some(.BranchDeleted { branch })
+}
+
+test "push notifications carry the revision, number, branch and user" {
+    let ev = blank_event(LORE_EVENT_NOTIFICATION_BRANCH_PUSHED, ["alice"])
+    fill_seq(mut ev.data, 0, 32, 1)
+    put_u64_le(mut ev.data, 32, 4294967297)
+    fill_seq(mut ev.data, 40, 16, 60)
+    assert decode_notification(ev) == .Some(.BranchPushed {
+        branch: BranchId.from_bytes(ev.data[40..56])?
+        revision: RevisionId.from_bytes(ev.data[0..32])?
+        revision_number: 4294967297
+        user_id: "alice"
+    })
+}
+
+test "lock notifications take paths from after the user" {
+    let ev = blank_event(LORE_EVENT_NOTIFICATION_RESOURCE_LOCKED, ["alice", "a.png", "b.png"])
+    assert decode_notification(ev) == .Some(.FilesLocked { paths: ["a.png", "b.png"], branch: .None, user_id: "alice" })
+    let un = blank_event(LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED, ["bob"])
+    fill_seq(mut un.data, 16, 16, 3)
+    assert decode_notification(un) == .Some(.FilesUnlocked {
+        paths: []
+        branch: .Some(BranchId.from_bytes(un.data[16..32])?)
+        user_id: "bob"
+    })
+}
+
+test "a rename that found its name in place has no previous name" {
+    let ev = blank_event(LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED, ["new", "", "alice"])
+    assert decode_notification(ev) == .Some(.RepositoryRenamed { name: "new", previous_name: .None, user_id: "alice" })
+    assert decode_notification(blank_event(LORE_EVENT_LOG)).is_none()
+}

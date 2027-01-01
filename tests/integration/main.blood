@@ -2,27 +2,41 @@
 ///
 /// Runs inside a single process so `lore.shutdown()` is called once at the end.
 ///
-///   integration SCRATCH_DIR [LOCAL_PORT [stopped]]
+///   integration SCRATCH_DIR [LOCAL_PORT [stopped | auth TOKENS_DIR | auth-restart]]
 ///
 /// With a port it runs the server round trip instead, and with `stopped` the checks that follow it
-/// once the server is down. `test-server.py` runs both.
+/// once the server is down. `auth` needs a server that demands tokens, and `auth-restart` follows it
+/// in a new process. `test-server.py` runs them all.
 namespace integration
 
 priv const WHO: str = "integration@blood-lore.invalid"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.is_empty() || args.len() > 3 || (args.len() == 3 && args[2] != "stopped") {
-        std.sys.Stdio.eprintln("usage: integration SCRATCH_DIR [LOCAL_PORT [stopped]]")
+    let mode = if args.len() > 2 { args[2].clone() } else { "" }
+    let known = match args.len() {
+        1 => true
+        2 => true
+        3 => mode == "stopped" || mode == "auth-restart"
+        4 => mode == "auth"
+        _ => false
+    }
+    if !known {
+        std.sys.Stdio.eprintln("usage: integration SCRATCH_DIR [LOCAL_PORT [stopped | auth TOKENS_DIR | auth-restart]]")
         return 2
     }
-    provide { lore.Live } {
+    provide { lore.Live, std.tasks.PoolTasks } {
         try {
             if args.len() >= 2 {
                 let port = std.num.parse_u64(args[1]) ?? 0
                 if port == 0 || port > 65535 { return fail_line("invalid local port") }
                 let remote = "lore://127.0.0.1:$port"
-                if args.len() == 3 { server_stopped(args[0], remote)? } else { round_trip(args[0], remote)? }
+                match mode {
+                    "stopped" => server_stopped(args[0], remote)?
+                    "auth" => check_auth(args[0], remote, args[3])?
+                    "auth-restart" => check_auth_restart(args[0])?
+                    _ => round_trip(args[0], remote)?
+                }
                 lore.shutdown()?
             } else {
                 run_all(args[0])?
@@ -365,6 +379,11 @@ priv fn run_all(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sy
     expect(invalid, "clone", "offline clone should fail before contacting a server")?
     pass("push without remote (111) and offline clone guard")?
     count += 1
+
+    check_token_store()?
+    check_offline_auth(local)?
+    check_offline_locks(base)?
+    count += 3
 
     // 14. Shutdown    // 13. Shutdown (and verify ShutDown error after shutdown)
     lore.shutdown()?

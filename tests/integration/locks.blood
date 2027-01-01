@@ -1,0 +1,250 @@
+/// Locks and notifications, which need a server. Two people need a server that tells them apart.
+namespace integration
+
+priv fn expect_failure<T>(got: Result<T, lore.Error>, code: i32, text: str, name: str) fails { TestFailed } {
+    match got {
+        .Err(e) => expect(e.code == code && e.message.contains(text), name, "expected $code '$text', got ${e.code} (${e.kind}): ${e.message}")?
+        .Ok(_) => fail TestFailed { name: name.clone(), why: "expected $code '$text', but it succeeded" }
+    }
+}
+
+/// `subscribe`, for a call that should fail, since a subscription can't be dropped.
+priv fn subscribe_once(repo: lore.Repository) needs { lore.Capi, lore.Sys } fails { lore.Error } {
+    lore.Subscription.close(repo.subscribe()?)
+}
+
+priv fn online_repo(base: str, remote: str, name: str, config: lore.Repository.Config) -> lore.Repository needs { std.sys.Fs, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$base/$name")?
+    lore.Repository.create("$base/$name", lore.Repository.CreateOptions { name: "$remote/$name", config: config.clone() })?
+}
+
+priv fn commit_file(repo: lore.Repository, path: str, text: str) -> lore.Revision needs { std.sys.Fs, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError } {
+    std.sys.write_text("${repo.path}/$path", text)?
+    let _ = repo.stage([path.clone()])?
+    repo.commit("Write $path")?
+}
+
+/// The next notification, which has five seconds to come.
+priv fn expect_next(mut sub: lore.Subscription, want: lore.Notification, name: str) needs { lore.Sys } fails { lore.Error, TestFailed } {
+    let .Some(.Progress(got)) = sub.next(.Some(5000))? else { fail TestFailed { name: name.clone(), why: "no notification in time" } }
+    expect(got == want, name, "expected $want, got $got")?
+}
+
+/// Locks, seen from two clients that the server tells apart. Leaves one held by bob.
+priv fn check_two_client_locks(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let alice = online_repo(base, remote, "locks", .{ identity: .Some("alice"), offline: false })?
+    std.sys.write_text("${alice.path}/b.bin", "b")?
+    let _ = alice.stage(["b.bin"])?
+    let _ = commit_file(alice, "a.bin", "a")?
+    let _ = alice.push()?
+    let bob = lore.Repository.clone_from("$remote/locks", "$base/locks-bob", .{ config: .{ identity: .Some("bob"), offline: false } })?
+    let .Some(main) = alice.status()?.branch_id else { fail TestFailed { name: "locks", why: "no branch" } }
+
+    let sub = alice.subscribe()?
+    let result: Result<(), TestFailed> = .Ok(())
+    let broke: Option<lore.Error> = .None
+    try {
+        lock_scenario(alice, bob, main, mut sub)?
+        concurrent_unsubscribe(bob, mut sub)?
+    } catch {
+        TestFailed { name, why } => result = .Err(TestFailed { name, why })
+        lore.Error { code, kind, message, trace } => broke = .Some(lore.Error { code, kind, message, trace })
+        std.sys.IoError { .. } => result = .Err(TestFailed { name: "locks", why: "file error" })
+    }
+    lore.Subscription.close(move sub)
+    if move broke is .Some(e) { fail e }
+    if move result is .Err(e) { fail e }
+}
+
+priv fn lock_scenario(alice: lore.Repository, bob: lore.Repository, main: lore.BranchId, mut sub: lore.Subscription) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    expect(sub.next(.Some(0))?.is_none() && sub.is_open(), "subscribe", "a quiet subscription should be open and empty")?
+    expect_failure(try subscribe_once(alice), 59, "already has a subscription", "second subscription")?
+    expect_failure(try subscribe_once(bob), 59, "already has a subscription", "clone's subscription")?
+
+    // One client holds a lock, and the other sees it.
+    expect(alice.lock(["a.bin"])? == lore.LockResult { acquired: ["a.bin"] }, "lock", "alice did not get a.bin")?
+    expect_next(mut sub, .FilesLocked { paths: ["a.bin"], branch: .Some(main), user_id: "alice" }, "lock notification")?
+    let seen = bob.locks()?
+    expect(seen.len() == 1 && seen[0].path == "a.bin" && seen[0].owner == "alice", "locks", "bob does not see alice's lock")?
+    expect(seen[0].branch_id == .Some(main) && seen[0].locked_at_ms.is_some(), "locks", "missing branch or time")?
+    let status = bob.lock_status(["a.bin", "b.bin"])?
+    expect(status.len() == 1 && status[0].owner == "alice" && status[0].branch_id.is_none(), "lock_status", "wrong status")?
+    expect(bob.locks(.{ owner: .Some("alice") })?.len() == 1 && bob.locks(.{ owner: .Some("bob") })?.is_empty(), "locks", "owner filter")?
+    expect(bob.locks(.{ path: .Some("a.bin") })? == seen && bob.locks(.{ path: .Some("b.bin") })?.is_empty(), "locks", "path filter")?
+    expect(bob.locks(.{ branch: .Some("main") })? == seen, "locks", "branch filter")?
+    expect_failure(try bob.locks(.{ owner: .Some("alice"), path: .Some("a.bin") }), 3, "can't be combined", "owner and path")?
+    pass("alice locks a.bin, and bob sees her lock by path, owner and branch")?
+
+    // Nobody else can take or release it, and a request that fails takes nothing.
+    expect_failure(try bob.lock(["b.bin", "a.bin"]), -1, "resource already locked", "bob locks a held file")?
+    expect(bob.locks()? == seen, "lock", "a refused request still took b.bin")?
+    expect_failure(try bob.unlock(["a.bin"]), -1, "resource locked by somebody else", "bob unlocks alice's lock")?
+    expect_failure(try force_unlock(bob, "bob", "alice"), -1, "resource locked by somebody else", "bob unlocks as alice")?
+    pass("the server refuses bob's lock and unlock, and a refused request takes nothing")?
+
+    // That is all a lock does: bob can still change the file and push it.
+    let edit = commit_file(bob, "a.bin", "bob's edit")?
+    expect(bob.push()?.revision == .Some(edit.id), "push a locked file", "wrong revision")?
+    expect_next(mut sub, .BranchPushed { branch: main, revision: edit.id, revision_number: 2, user_id: "bob" }, "push notification")?
+    expect(bob.locks()? == seen, "push a locked file", "the push changed the lock")?
+    pass("bob commits and pushes a.bin while alice holds its lock: Lore doesn't enforce locks")?
+
+    // The first releases, and the second acquires.
+    expect(alice.lock(["a.bin"])? == lore.LockResult { already_owned: ["a.bin"] }, "lock again", "not reported as owned")?
+    expect_next(mut sub, .FilesLocked { paths: [], branch: .None, user_id: "alice" }, "repeat lock notification")?
+    expect(alice.unlock(["a.bin"])? == ["a.bin"], "unlock", "wrong paths released")?
+    expect_next(mut sub, .FilesUnlocked { paths: ["a.bin"], branch: .Some(main), user_id: "alice" }, "unlock notification")?
+    expect_failure(try alice.unlock(["a.bin"]), lore.LORE_ERROR_CODE_LOCK_NOT_FOUND, "no lock on", "unlock twice")?
+    unlock_with_one_missing(alice)?
+    while sub.next(.Some(200))? is .Some(_) {}
+    expect(bob.lock(["a.bin"])? == lore.LockResult { acquired: ["a.bin"] }, "handover", "bob did not get a.bin")?
+    expect_next(mut sub, .FilesLocked { paths: ["a.bin"], branch: .Some(main), user_id: "bob" }, "handover notification")?
+    let after = alice.locks()?
+    expect(after.len() == 1 && after[0].owner == "bob", "handover", "alice does not see bob's lock")?
+    pass("unlock fails with LockNotFound (91) if any path has no lock")?
+    pass("alice releases, bob acquires, and alice sees bob's lock")?
+
+    // Lore keeps the locks of each branch apart, and doesn't read the owner of your own lock.
+    let _ = alice.create_branch("feature")?
+    expect(alice.lock(["a.bin"])?.acquired == ["a.bin"], "branch lock", "main's lock reached feature")?
+    expect(alice.locks()?.len() == 2, "branch lock", "expected a lock on each branch")?
+    expect(force_unlock(alice, "alice", "nobody")? == 1, "unlock naming an owner", "the owner was used")?
+    let _ = alice.switch_branch("main")?
+    expect_failure(try alice.lock(["a.bin"], .Some("no-such")) , 87, "branch not found", "lock on a missing branch")?
+    expect_failure(try alice.lock(["missing.bin"]), 83, "Node not found", "lock a missing file")?
+    pass("locks belong to a branch, and need a tracked file")?
+
+    let _ = bob.create_branch("rename-me")?
+    let made = commit_file(bob, "c.bin", "c")?
+    let _ = bob.push()?
+    let .Some(other) = bob.status()?.branch_id else { fail TestFailed { name: "branch", why: "no branch" } }
+    while sub.next(.Some(5000))? is .Some(.Progress(n)) {
+        if n == (lore.Notification.BranchCreated { branch: other }) { break }
+    }
+    expect_next(mut sub, .BranchPushed { branch: other, revision: made.id, revision_number: 3, user_id: "bob" }, "new branch push")?
+    let _ = bob.switch_branch("main")?
+    bob.archive_branch("rename-me")?
+    expect_next(mut sub, .BranchDeleted { branch: other }, "branch deleted")?
+    rename_repository(alice, "locks-renamed")?
+    expect_next(mut sub, .RepositoryRenamed { name: "locks-renamed", previous_name: .Some("locks"), user_id: "alice" }, "renamed")?
+    pass("notifications for branches, pushes, locks and renames, with who did it")?
+
+    // More than the pipe holds, unread, and Lore carries on.
+    for _ in 0..120 {
+        let _ = alice.lock(["b.bin"])?
+        let _ = alice.unlock(["b.bin"])?
+    }
+    let held: u64 = 0
+    while held < 240 && sub.next(.Some(5000))? is .Some(_) { held += 1 }
+    expect(held == 240 && sub.is_open(), "backlog", "expected 240 notifications, got $held")?
+    pass("240 unread notifications neither stall other calls nor get lost")?
+}
+
+/// `unsubscribe` ends an `each` that is waiting on another thread.
+priv fn concurrent_unsubscribe(bob: lore.Repository, mut sub: lore.Subscription) needs { std.sys.Stdio, std.tasks.Tasks, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let heard: u64 = 0
+    let waited: Option<lore.Error> = .None
+    let ended: Result<(), lore.Error> = .Ok(())
+    scope {
+        let other = fork { bob.unsubscribe()? }
+        try {
+            sub.each { _ =>
+                heard += 1
+                true
+            }?
+        } catch { e => waited = .Some(e) }
+        ended = std.tasks.Task.join(move other)
+    }
+    if move waited is .Some(e) { fail e }
+    if move ended is .Err(e) { fail e }
+    expect(!sub.is_open() && heard == 0, "unsubscribe", "the subscription is still open")?
+    expect_failure(try bob.unsubscribe(), -1, "notifications not available when offline", "unsubscribe twice")?
+    pass("unsubscribe on another thread ends a waiting each")?
+}
+
+priv fn raw_text(s: str) -> lore.Text needs { std.mem.Arena } fails { lore.Error } {
+    lore.Text.of(s) catch { std.Malformed { .. } => fail lore.Error.from_code(3, "bad text") }
+}
+
+priv fn raw_globals(repo: lore.Repository, user: str, force: u8 = 0) -> lore.Globals needs { std.mem.Arena } fails { lore.Error } {
+    let path = raw_text(repo.path)?
+    lore.Globals { repository_path: path, working_directory: path, identity: raw_text(user)?, force, ..lore.Globals {} }
+}
+
+/// Only to hear of it: the binding has no call of its own yet.
+priv fn rename_repository(repo: lore.Repository, name: str) needs { lore.Capi, lore.Sys } fails { lore.Error } {
+    provide { std.mem.Arena } {
+        let args = lore.RepositoryRenameArgs { name: raw_text(name)?, ..lore.RepositoryRenameArgs {} }
+        let globals = raw_globals(repo, "alice")?
+        let pump = lore.Pump.open_or_fail()?
+        lore.Capi.repository_rename_async(globals, args, move pump.callback())
+        lore.Pump.each(move pump) { _ => () }?
+    }
+}
+
+/// Lore reports success and no releases here, but whether it released a.bin varies from run to run, so
+/// this checks only that `unlock` says so, and leaves a.bin unlocked.
+priv fn unlock_with_one_missing(alice: lore.Repository) needs { lore.Capi, lore.Sys } fails { lore.Error, TestFailed } {
+    let _ = alice.lock(["a.bin"])?
+    expect_failure(try alice.unlock(["a.bin", "b.bin"]), lore.LORE_ERROR_CODE_LOCK_NOT_FOUND, "no lock on", "unlock with one missing")?
+    if (try alice.unlock(["a.bin"])) is .Err(e) {
+        expect(e.code == lore.LORE_ERROR_CODE_LOCK_NOT_FOUND, "unlock with one missing", "got ${e.code}: ${e.message}")?
+    }
+    expect(alice.lock_status(["a.bin"])?.is_empty(), "unlock with one missing", "a.bin is still locked")?
+}
+
+/// Releases a.bin with the force and owner that C offers and `unlock` doesn't.
+priv fn force_unlock(repo: lore.Repository, user: str, owner: str) -> u64 needs { lore.Capi, lore.Sys } fails { lore.Error } {
+    let released: u64 = 0
+    provide { std.mem.Arena } {
+        let globals = raw_globals(repo, user, 1)?
+        let name = raw_text(owner)?
+        let at = lore.Sys.calloc(1, 16)
+        defer lore.Sys.free(at)
+        let _ = lore.Sys.fill(at, [raw_text("a.bin")?], 16)
+        let args = lore.LockFileReleaseArgs { paths: lore.Texts { at, count: 1 }, owner: name, owner_id: name, ..lore.LockFileReleaseArgs {} }
+        let pump = lore.Pump.open_or_fail()?
+        lore.Capi.lock_file_release_async(globals, args, move pump.callback())
+        lore.Pump.each(move pump) { ev => if ev.tag == lore.LORE_EVENT_LOCK_FILE_RELEASE { released += 1 } }?
+    }
+    released
+}
+
+/// A server without authentication calls everyone the same, so locks can't tell two clients apart.
+priv fn check_open_server_locks(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let alice = online_repo(base, remote, "open-locks", .{ identity: .Some("alice"), offline: false })?
+    std.sys.write_text("${alice.path}/b.bin", "b")?
+    let _ = alice.stage(["b.bin"])?
+    let _ = commit_file(alice, "a.bin", "a")?
+    let _ = alice.push()?
+    let bob = lore.Repository.clone_from("$remote/open-locks", "$base/open-locks-bob", .{ config: .{ identity: .Some("bob"), offline: false } })?
+    expect(alice.lock(["a.bin"])?.acquired == ["a.bin"], "open lock", "alice did not get a.bin")?
+    let seen = bob.locks()?
+    expect(seen.len() == 1 && seen[0].owner == "<unknown>", "open lock", "expected the owner <unknown>")?
+    expect(bob.lock(["a.bin"])? == lore.LockResult { already_owned: ["a.bin"] }, "open lock", "bob should seem to own alice's lock")?
+    expect(bob.unlock(["a.bin"])? == ["a.bin"] && alice.locks()?.is_empty(), "open unlock", "bob should release alice's lock")?
+    pass("without authentication every client is <unknown>: bob owns, and releases, alice's lock")?
+}
+
+/// Everything here needs the server, and says so offline.
+priv fn check_offline_locks(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let repo = make_repo(base, "repo-locks")?
+    expect_failure(try repo.lock(["a.bin"]), 83, "Node not found", "offline lock of a missing file")?
+    let _ = commit_file(repo, "a.bin", "a")?
+    expect_failure(try repo.lock(["a.bin"]), 111, "No remote configured", "offline lock")?
+    expect_failure(try repo.unlock(["a.bin"]), 111, "No remote configured", "offline unlock")?
+    expect_failure(try repo.lock_status(["a.bin"]), 111, "No remote configured", "offline lock_status")?
+    expect_failure(try repo.locks(), 111, "No remote configured", "offline locks")?
+    expect_failure(try repo.lock([]), 3, "at least one path", "lock nothing")?
+    expect_failure(try subscribe_once(repo), -1, "notifications not available when offline", "offline subscribe")?
+    expect_failure(try repo.unsubscribe(), -1, "notifications not available when offline", "offline unsubscribe")?
+    pass("locks fail offline with NoRemote (111), subscriptions with Internal (-1)")?
+}

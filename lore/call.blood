@@ -14,6 +14,13 @@ priv fn to_optional_text(s: Option<str>) -> Text needs { std.mem.Arena } fails {
     }
 }
 
+priv fn to_token_text(t: Option<Token>) -> Text needs { std.mem.Arena } fails { Error } {
+    match t {
+        .Some(token) => to_text(token.text)?
+        .None => Text {}
+    }
+}
+
 /// A heap-allocated array of `lore_string_t` values kept stationary for the duration of a start call.
 priv linear struct TextArray {
     priv at: u64
@@ -100,6 +107,8 @@ priv fn build_globals(path: str, config: Repository.Config, force_offline: bool 
         remote: remote_flag
         max_connections: max_conn
         event_interval_ms: config.event_interval_ms
+        identity_token: to_token_text(config.identity_token)?
+        access_token: to_token_text(config.access_token)?
         ..Globals {}
     }
 }
@@ -118,6 +127,8 @@ priv fn build_store_globals(repo_path: Option<str>, config: Repository.Config) -
         offline: offline_flag
         max_connections: max_conn
         event_interval_ms: config.event_interval_ms
+        identity_token: to_token_text(config.identity_token)?
+        access_token: to_token_text(config.access_token)?
         ..Globals {}
     }
 }

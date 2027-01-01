@@ -1,0 +1,63 @@
+namespace lore
+
+test "showing a token never shows its text" {
+    let token = Token.of("secret-text")
+    assert "$token" == "Token(redacted)"
+    assert !"${Option.Some(token.clone())}".contains("secret")
+    assert token.reveal() == "secret-text" && token == Token.of("secret-text") && token != Token.of("other")
+}
+
+test "a stored login attaches to its own user only" {
+    let ev = blank_event(LORE_EVENT_AUTH_USER_TOKEN, ["alice", "Alice", "", "alice.l"])
+    ev.data[64] = 1
+    put_u64_le(mut ev.data, 72, 1000)
+    put_u64_le(mut ev.data, 80, 2000)
+    ev.data[88] = 1
+    let session: Option<(str, Session)> = .None
+    let users: Vec<User> = []
+    decode_local_user(ev, mut session, mut users)
+    assert users.is_empty()
+    decode_local_user(blank_event(LORE_EVENT_AUTH_USER_INFO, ["alice", "Alice"]), mut session, mut users)
+    decode_local_user(blank_event(LORE_EVENT_AUTH_USER_INFO, ["bob", "bob"]), mut session, mut users)
+    decode_local_user(ev, mut session, mut users)
+    decode_local_user(blank_event(LORE_EVENT_AUTH_USER_INFO, ["carol", "carol"]), mut session, mut users)
+    let expected = Session {
+        token: .None
+        preferred_username: .Some("alice.l")
+        is_service_account: true
+        expires_ms: .Some(1000)
+        has_refresh_token: true
+        refresh_expires_ms: .Some(2000)
+        is_valid: false
+    }
+    assert users == [
+        User { id: "alice", name: "Alice", session: .Some(expected) },
+        User { id: "bob", name: "bob" },
+        User { id: "carol", name: "carol" },
+    ]
+}
+
+test "credentials split domains and leave out what Lore leaves empty" {
+    let ev = blank_event(LORE_EVENT_AUTH_IDENTITY, ["oidc+https://id.test", "", "alice", "a.test, b.test,", "", ""])
+    let .Some(bare) = decode_credential(ev) else { assert false }
+    assert bare.auth_url == "oidc+https://id.test" && bare.user_id == "alice"
+    assert bare.authorized_domains == ["a.test", "b.test"]
+    assert bare.resource.is_none() && bare.expires_ms.is_none() && bare.token.is_none() && bare.claims.is_none()
+
+    let full = blank_event(LORE_EVENT_AUTH_IDENTITY, ["u", "repo", "alice", "", "jwt", "{}"])
+    put_u64_le(mut full.data, 64, 7)
+    let .Some(c) = decode_credential(full) else { assert false }
+    assert c.resource == .Some("repo") && c.authorized_domains.is_empty() && c.expires_ms == .Some(7)
+    assert c.token == .Some(Token.of("jwt")) && c.claims == .Some("{}")
+}
+
+test "login progress carries the page, code and poll times" {
+    let url = blank_event(LORE_EVENT_AUTH_URL, ["https://id.test/activate", ""])
+    assert decode_login_progress(url) == .Some(.ApprovalRequested { url: "https://id.test/activate", user_code: .None })
+    let wait = blank_event(LORE_EVENT_AUTH_PENDING)
+    put_u64_le(mut wait.data, 0, 1)
+    put_u64_le(mut wait.data, 8, 5)
+    put_u64_le(mut wait.data, 16, 59)
+    assert decode_login_progress(wait) == .Some(.Pending { elapsed_s: 1, next_poll_s: 5, remaining_s: 59 })
+    assert decode_login_progress(blank_event(LORE_EVENT_AUTH_USER_INFO)).is_none()
+}

@@ -7,6 +7,11 @@ priv fn non_empty(s: str) -> Option<str> {
     if s.is_empty() { .None } else { .Some(s.clone()) }
 }
 
+/// Lore sends zero for a time it doesn't know.
+priv fn non_zero(n: u64) -> Option<u64> {
+    if n == 0 { .None } else { .Some(n) }
+}
+
 priv fn event_text(event: Event, idx: u64) -> str {
     if idx < event.texts.len() { event.texts[idx].clone() } else { "" }
 }

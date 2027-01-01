@@ -44,6 +44,7 @@ pub shareable extern service Sys {
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write"
     fn close(fd: i32) -> i32 = "close"
     fn getcwd(mut buf: [u8]) -> u64 = "getcwd"
+    fn poll(mut on: PollFd, count: u32, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
     @c_symbol("blood_lore_event") fn receiver() -> std.ffi.CFn<fn(std.ffi.Ptr<EventData>, u64) -> ()>
 }
 
@@ -52,6 +53,16 @@ pub struct Ends {
     pub read: i32
     pub write: i32
 }
+
+/// `struct pollfd`, and its `POLLIN`.
+@repr(C) @derive(Copy)
+pub struct PollFd {
+    pub fd: i32
+    pub events: i16
+    pub revents: i16
+}
+
+priv const POLL_IN: i16 = 1
 
 /// An event copied out of Lore: the bytes of its union, copied strings, binary blobs, and error trace.
 pub struct Event {
@@ -107,6 +118,18 @@ priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
         LORE_EVENT_REVERT_UNRESOLVE_FILE => [0]
         LORE_EVENT_CHERRY_PICK_CONFLICT_FILE => [0]
         LORE_EVENT_METADATA_CLEAR_FILE => [0]
+        LORE_EVENT_LOCK_FILE_ACQUIRE => [0]
+        LORE_EVENT_LOCK_FILE_RELEASE => [0]
+        LORE_EVENT_LOCK_FILE_STATUS => [0, 16]
+        LORE_EVENT_LOCK_FILE_QUERY => [16, 32]
+        LORE_EVENT_NOTIFICATION_BRANCH_PUSHED => [56]
+        LORE_EVENT_NOTIFICATION_RESOURCE_LOCKED => [0]
+        LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED => [0]
+        LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED => [0, 16, 32]
+        LORE_EVENT_AUTH_URL => [0, 16]
+        LORE_EVENT_AUTH_USER_INFO => [0, 16]
+        LORE_EVENT_AUTH_USER_TOKEN => [0, 16, 32, 48]
+        LORE_EVENT_AUTH_IDENTITY => [0, 16, 32, 48, 72, 88]
         LORE_EVENT_FILE_DEPENDENCY_ADD_ENTRY => [0, 16]
         LORE_EVENT_FILE_DEPENDENCY_REMOVE_ENTRY => [0, 16]
         LORE_EVENT_FILE_DEPENDENCY_LIST_FILE => [0]
@@ -210,6 +233,8 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
         LORE_EVENT_FILE_DEPENDENCY_ADD_ENTRY => DATA + 32
         LORE_EVENT_FILE_DEPENDENCY_REMOVE_ENTRY => DATA + 32
         LORE_EVENT_FILE_DEPENDENCY_LIST_ENTRY => DATA + 16
+        LORE_EVENT_NOTIFICATION_RESOURCE_LOCKED => DATA + 32
+        LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED => DATA + 32
         _ => 0
     }
     let ptr = if tags == 0 { 0 } else { std.bytes.load_u64_le(raw, tags) }
@@ -333,19 +358,37 @@ pub fn Pump.each_including_logs(move p: Pump, on_event: Event -> ()) needs { Sys
         }
         if event.tag == LORE_EVENT_END { break }
         if event.tag == LORE_EVENT_COMPLETE {
-            let status = std.bytes.load_i32_le(event.data, 0)
-            let detail_code = std.bytes.load_i32_le(event.data, 8)
-            let code = if detail_code != 0 { detail_code } else { status }
-            if code != 0 {
-                let message = if event.texts.len() > 0 { event.texts[0].clone() } else { "" }
-                failure = .Some(Error.with_trace(code, message, event.traces.clone()))
-            }
+            failure = completion_error(event)
         } else {
             on_event(event)
         }
     }
     if move io_error is .Some(e) { fail e }
     if move failure is .Some(e) { fail e }
+}
+
+/// The error a `COMPLETE` event carries, if its call failed.
+priv fn completion_error(event: Event) -> Option<Error> {
+    let status = std.bytes.load_i32_le(event.data, 0)
+    let detail_code = std.bytes.load_i32_le(event.data, 8)
+    let code = if detail_code != 0 { detail_code } else { status }
+    if code == 0 { return .None }
+    .Some(Error.with_trace(code, event_text(event, 0), event.traces.clone()))
+}
+
+/// Waits until `fd` has something to read. `.None` waits for good.
+priv fn readable(fd: i32, timeout_ms: Option<u32>) -> bool needs { Sys } fails { std.os.Errno } {
+    let limit: i32 = match timeout_ms {
+        .Some(ms) => if ms > 2147483647 { 2147483647 } else { ms.to_i32() }
+        .None => -1
+    }
+    loop {
+        let on = PollFd { fd, events: POLL_IN, revents: 0 }
+        let n: i32 = Sys.poll(mut on, 1, limit) catch {
+            std.os.Errno { code } => if code == std.os.EINTR { continue } else { fail std.os.Errno { code } }
+        }
+        return n > 0
+    }
 }
 
 /// Blocks until the call ends and returns all non-control events, failing with `lore.Error` if

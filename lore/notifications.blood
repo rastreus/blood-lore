@@ -1,0 +1,171 @@
+/// What the server says as a repository changes: pushes, branches, locks and renames.
+namespace lore
+
+/// One change, from any client, this one included. `user_id` is what the server calls everyone if it
+/// doesn't authenticate them.
+@derive(Eq, Show)
+pub enum Notification {
+    BranchCreated { branch: BranchId },
+    /// Archived, in Lore's terms.
+    BranchDeleted { branch: BranchId },
+    BranchPushed { branch: BranchId, revision: RevisionId, revision_number: u64, user_id: str },
+    FilesLocked { paths: Vec<str>, branch: Option<BranchId>, user_id: str },
+    FilesUnlocked { paths: Vec<str>, branch: Option<BranchId>, user_id: str },
+    RepositoryRenamed { name: str, previous_name: Option<str>, user_id: str },
+}
+
+priv fn decode_notification(ev: Event) -> Option<Notification> {
+    let d = ev.data.view_of()
+    match ev.tag {
+        LORE_EVENT_NOTIFICATION_BRANCH_CREATED => {
+            let .Some(branch) = branch_id_from_slice(d[0..16]) else { return .None }
+            .Some(.BranchCreated { branch })
+        }
+        LORE_EVENT_NOTIFICATION_BRANCH_DELETED => {
+            let .Some(branch) = branch_id_from_slice(d[0..16]) else { return .None }
+            .Some(.BranchDeleted { branch })
+        }
+        LORE_EVENT_NOTIFICATION_BRANCH_PUSHED => {
+            let .Some(revision) = revision_id_from_slice(d[0..32]) else { return .None }
+            let .Some(branch) = branch_id_from_slice(d[40..56]) else { return .None }
+            .Some(.BranchPushed { branch, revision, revision_number: std.bytes.load_u64_le(d, 32), user_id: event_text(ev, 0) })
+        }
+        LORE_EVENT_NOTIFICATION_RESOURCE_LOCKED => .Some(.FilesLocked {
+            paths: ev.texts.slice(1, ev.texts.len())
+            branch: branch_id_from_slice(d[16..32])
+            user_id: event_text(ev, 0)
+        })
+        LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED => .Some(.FilesUnlocked {
+            paths: ev.texts.slice(1, ev.texts.len())
+            branch: branch_id_from_slice(d[16..32])
+            user_id: event_text(ev, 0)
+        })
+        LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED => .Some(.RepositoryRenamed {
+            name: event_text(ev, 0)
+            previous_name: non_empty(event_text(ev, 1))
+            user_id: event_text(ev, 2)
+        })
+        _ => .None
+    }
+}
+
+priv fn decode_update(ev: Event) -> Option<Update<Notification>> {
+    if ev.log_entry() is .Some(entry) { return .Some(.Log(move entry)) }
+    if decode_notification(ev) is .Some(n) { return .Some(.Progress(move n)) }
+    .None
+}
+
+/// An open subscription to one repository. Read it with `next` or `each`, then `close` it.
+///
+/// It's the pipe of a call that hasn't ended, so read it often enough that the pipe doesn't fill:
+/// Lore's thread waits when it does.
+pub linear struct Subscription {
+    priv ends: Ends
+    priv token: u32
+    priv open: bool
+    /// What arrived while `subscribe` waited, oldest first.
+    priv early: Vec<Update<Notification>>
+}
+
+/// Returns once the server will report changes. Needs an online configuration. Lore keeps one
+/// subscription for each repository in a process, clones included, so a second one fails with
+/// `AlreadyExists` until the first is closed.
+pub fn Repository.subscribe(repo: Repository) -> Subscription needs { Capi, Sys } fails { Error } {
+    let token = Capi.cancel_token_create()
+    if token == 0 { fail Error.from_code(LORE_ERROR_CODE_SHUT_DOWN, "no cancel token for the subscription") }
+    let pump = provide { std.mem.Arena } {
+        errdefer Capi.cancel_token_destroy(token)
+        let g = Globals { cancel_token: token, ..build_globals(repo.path, repo.config)? }
+        let p = Pump.open_or_fail()?
+        Capi.notification_subscribe_async(g, NotificationSubscribeArgs {}, move p.callback())
+        move p
+    }
+    let Pump { ends } = move pump
+    let sub = Subscription { ends, token, open: true, early: [] }
+    // COMPLETE says that a subscription is in place. SUBSCRIBED, just before or after it, says that
+    // this call made it. If another call had, END comes instead.
+    let complete = false
+    let made = false
+    let failure: Option<Error> = .None
+    while !(complete && made) {
+        let event = try { next(ends.read)? } catch {
+            std.os.Errno { code } => {
+                failure = .Some(internal_error("event pipe read failed (errno $code)"))
+                break
+            }
+        }
+        match event.tag {
+            LORE_EVENT_NOTIFICATION_SUBSCRIBED => made = true
+            LORE_EVENT_COMPLETE => {
+                complete = true
+                failure = completion_error(event)
+                if failure.is_some() { break }
+            }
+            LORE_EVENT_END => {
+                sub.open = false
+                failure = .Some(Error.from_code(LORE_ERROR_CODE_ALREADY_EXISTS, "this process already has a subscription to the repository"))
+                break
+            }
+            _ => if decode_update(event) is .Some(update) { sub.early.push(move update) }
+        }
+    }
+    if move failure is .Some(e) {
+        Subscription.close(move sub)
+        fail e
+    }
+    move sub
+}
+
+/// Whether more can arrive. False once the server or `Repository.unsubscribe` ended it.
+pub fn Subscription.is_open(sub: Subscription) -> bool { sub.open }
+
+/// The next notification, or a log entry if `configure_logging` asked for them. Waits up to
+/// `timeout_ms`, zero to only look, or for good if omitted. `.None` means that the time ran out or the
+/// subscription ended: `is_open` tells which.
+pub fn Subscription.next(mut sub: Subscription, timeout_ms: Option<u32> = .None) -> Option<Update<Notification>> needs { Sys } fails { Error } {
+    if sub.early.try_remove(0) is .Some(update) { return .Some(move update) }
+    while sub.open {
+        let event = try {
+            if !readable(sub.ends.read, timeout_ms)? { return .None }
+            next(sub.ends.read)?
+        } catch {
+            std.os.Errno { code } => fail internal_error("event pipe read failed (errno $code)")
+        }
+        if event.tag == LORE_EVENT_END { sub.open = false }
+        else if decode_update(event) is .Some(update) { return .Some(move update) }
+    }
+    .None
+}
+
+/// Passes on each update until `on_update` returns false or the subscription ends.
+pub fn Subscription.each(mut sub: Subscription, on_update: Update<Notification> -> bool) needs { Sys } fails { Error } {
+    while sub.next()? is .Some(update) {
+        if !on_update(update) { return }
+    }
+}
+
+/// Ends the subscription, dropping what wasn't read.
+pub fn Subscription.close(move sub: Subscription) needs { Capi, Sys } {
+    let Subscription { ends, token, open, early: _ } = move sub
+    if open {
+        Capi.cancel(token)
+        while true {
+            let event = try { next(ends.read)? } catch { std.os.Errno { .. } => break }
+            if event.tag == LORE_EVENT_END { break }
+        }
+    }
+    Capi.cancel_token_destroy(token)
+    let _ = Sys.close(ends.read)
+    let _ = Sys.close(ends.write)
+}
+
+/// Ends this process's subscription to the repository, whoever opened it, which ends a `next` or
+/// `each` waiting on another thread. The `Subscription` still has to be closed.
+pub fn Repository.unsubscribe(repo: Repository) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let pump = Pump.open_or_fail()?
+        Capi.notification_unsubscribe_async(g, NotificationUnsubscribeArgs {}, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}

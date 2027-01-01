@@ -1,0 +1,147 @@
+/// File locks, which the server holds. A lock tells other people that a file is taken and stops them
+/// locking it. It doesn't stop them changing, committing or pushing it.
+namespace lore
+
+/// A lock on a file.
+@derive(Eq)
+pub struct FileLock {
+    pub path: str
+    /// Who holds it: a user ID, or what the server calls everyone if it doesn't authenticate them.
+    pub owner: str
+    pub locked_at_ms: Option<u64> = .None
+    /// The branch it belongs to. `Repository.locks` reports it, `Repository.lock_status` doesn't.
+    pub branch_id: Option<BranchId> = .None
+}
+
+@derive(Eq)
+pub struct LockResult {
+    pub acquired: Vec<str> = []
+    pub already_owned: Vec<str> = []
+}
+
+/// Which locks `Repository.locks` returns. Lore refuses `owner` and `path` together.
+@derive(Eq)
+pub struct LockQuery {
+    /// Omit for every branch, or for the current one if `path` is given.
+    pub branch: Option<str> = .None
+    pub owner: Option<str> = .None
+    pub path: Option<str> = .None
+}
+
+priv fn decode_lock(ev: Event) -> Option<FileLock> {
+    match ev.tag {
+        LORE_EVENT_LOCK_FILE_STATUS => .Some(FileLock {
+            path: event_text(ev, 0)
+            owner: event_text(ev, 1)
+            locked_at_ms: non_zero(std.bytes.load_u64_le(ev.data, 32))
+        })
+        LORE_EVENT_LOCK_FILE_QUERY => .Some(FileLock {
+            path: event_text(ev, 0)
+            owner: event_text(ev, 1)
+            locked_at_ms: non_zero(std.bytes.load_u64_le(ev.data, 48))
+            branch_id: branch_id_from_slice(ev.data[0..16])
+        })
+        _ => .None
+    }
+}
+
+/// Each BEGIN says which group the paths after it belong to. Lore can also report the locks it gave
+/// back when part of a request failed, but then the call fails too.
+priv fn decode_acquire(ev: Event, mut owned: bool, mut result: LockResult) {
+    match ev.tag {
+        LORE_EVENT_LOCK_FILE_ACQUIRE_BEGIN => owned = ev.data[8] != 0
+        LORE_EVENT_LOCK_FILE_ACQUIRE => {
+            if owned { result.already_owned.push(event_text(ev, 0)) }
+            else { result.acquired.push(event_text(ev, 0)) }
+        }
+        _ => ()
+    }
+}
+
+priv fn decode_release(ev: Event, mut missing: bool, mut released: Vec<str>) {
+    match ev.tag {
+        LORE_EVENT_LOCK_FILE_RELEASE_BEGIN => if ev.data[8] != 0 { missing = true }
+        LORE_EVENT_LOCK_FILE_RELEASE => released.push(event_text(ev, 0))
+        _ => ()
+    }
+}
+
+/// Locks tracked files on a branch, the current one unless given. All or nothing: if somebody else holds
+/// any of them this fails with `Internal` and "resource already locked". `lock_status` says who.
+pub fn Repository.lock(repo: Repository, paths: Vec<str>, branch: Option<str> = .None) -> LockResult needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() { fail invalid_arguments("lock requires at least one path") }
+    let result = LockResult {}
+    let owned = false
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let files = text_array_from_vec(paths)?
+        defer text_array_release(move files)
+        let args = LockFileAcquireArgs { paths: text_array_as_texts(files), branch: to_optional_text(branch)? }
+        let pump = Pump.open_or_fail()?
+        Capi.lock_file_acquire_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev => decode_acquire(ev, mut owned, mut result) }?
+    }
+    result
+}
+
+/// Releases your locks and returns the paths released. Fails with `LockNotFound` if any path has no
+/// lock: Lore 0.16.0 then reports success and no releases, yet may have released some of the others, so
+/// look at `lock_status` if you named several. The C call also takes an owner, left out here because
+/// Lore ignores it.
+pub fn Repository.unlock(repo: Repository, paths: Vec<str>, branch: Option<str> = .None) -> Vec<str> needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() { fail invalid_arguments("unlock requires at least one path") }
+    let released: Vec<str> = []
+    let missing = false
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let files = text_array_from_vec(paths)?
+        defer text_array_release(move files)
+        let args = LockFileReleaseArgs {
+            paths: text_array_as_texts(files)
+            branch: to_optional_text(branch)?
+            ..LockFileReleaseArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.lock_file_release_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev => decode_release(ev, mut missing, mut released) }?
+    }
+    if missing { fail Error.from_code(LORE_ERROR_CODE_LOCK_NOT_FOUND, "no lock on at least one of: ${std.text.join(paths, ", ")}") }
+    released
+}
+
+priv fn read_locks(move pump: Pump) -> Vec<FileLock> needs { Sys } fails { Error } {
+    let locks: Vec<FileLock> = []
+    Pump.each(move pump) { ev =>
+        if decode_lock(ev) is .Some(lock) { locks.push(move lock) }
+    }?
+    locks
+}
+
+/// The locks on these files. A file without one is left out.
+pub fn Repository.lock_status(repo: Repository, paths: Vec<str>, branch: Option<str> = .None) -> Vec<FileLock> needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() { fail invalid_arguments("lock_status requires at least one path") }
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let files = text_array_from_vec(paths)?
+        defer text_array_release(move files)
+        let args = LockFileStatusArgs { paths: text_array_as_texts(files), branch: to_optional_text(branch)? }
+        let pump = Pump.open_or_fail()?
+        Capi.lock_file_status_async(g, args, move pump.callback())
+        read_locks(move pump)?
+    }
+}
+
+/// Every lock in the repository that matches, on all branches unless the query narrows it.
+pub fn Repository.locks(repo: Repository, query: LockQuery = LockQuery {}) -> Vec<FileLock> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LockFileQueryArgs {
+            branch: to_optional_text(query.branch)?
+            owner: to_optional_text(query.owner)?
+            path: to_optional_text(query.path)?
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.lock_file_query_async(g, args, move pump.callback())
+        read_locks(move pump)?
+    }
+}

@@ -1,0 +1,48 @@
+namespace lore
+
+test "lock status and query events keep the holder at different offsets" {
+    let status = blank_event(LORE_EVENT_LOCK_FILE_STATUS, ["art/hero.png", "alice"])
+    put_u64_le(mut status.data, 32, 1798761600123)
+    let expected = FileLock { path: "art/hero.png", owner: "alice", locked_at_ms: .Some(1798761600123) }
+    assert decode_lock(status) == .Some(expected)
+
+    let query = blank_event(LORE_EVENT_LOCK_FILE_QUERY, ["art/hero.png", "bob"])
+    fill_seq(mut query.data, 0, 16, 7)
+    put_u64_le(mut query.data, 32, 99)
+    let .Some(lock) = decode_lock(query) else { assert false }
+    assert lock.path == "art/hero.png" && lock.owner == "bob"
+    assert lock.branch_id == .Some(BranchId.from_bytes(query.data[0..16])?)
+    assert lock.locked_at_ms.is_none()
+    put_u64_le(mut query.data, 48, 5)
+    assert decode_lock(query) is .Some(timed) && timed.locked_at_ms == .Some(5)
+    assert decode_lock(blank_event(LORE_EVENT_LOCK_FILE_QUERY_BEGIN)).is_none()
+}
+
+test "acquire groups split new locks from ones already held" {
+    let result = LockResult {}
+    let owned = false
+    let begin = blank_event(LORE_EVENT_LOCK_FILE_ACQUIRE_BEGIN)
+    decode_acquire(begin, mut owned, mut result)
+    decode_acquire(blank_event(LORE_EVENT_LOCK_FILE_ACQUIRE, ["a"]), mut owned, mut result)
+    begin.data[8] = 1
+    decode_acquire(begin, mut owned, mut result)
+    decode_acquire(blank_event(LORE_EVENT_LOCK_FILE_ACQUIRE, ["b"]), mut owned, mut result)
+    begin.data[8] = 0
+    decode_acquire(begin, mut owned, mut result)
+    decode_acquire(blank_event(LORE_EVENT_LOCK_FILE_ACQUIRE, ["c"]), mut owned, mut result)
+    assert result == LockResult { acquired: ["a", "c"], already_owned: ["b"] }
+}
+
+test "release remembers that a path had no lock" {
+    let released: Vec<str> = []
+    let missing = false
+    let begin = blank_event(LORE_EVENT_LOCK_FILE_RELEASE_BEGIN)
+    decode_release(begin, mut missing, mut released)
+    decode_release(blank_event(LORE_EVENT_LOCK_FILE_RELEASE, ["a"]), mut missing, mut released)
+    assert released == ["a"] && !missing
+    begin.data[8] = 1
+    decode_release(begin, mut missing, mut released)
+    begin.data[8] = 0
+    decode_release(begin, mut missing, mut released)
+    assert missing
+}

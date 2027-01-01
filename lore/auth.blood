@@ -1,0 +1,346 @@
+/// Logging in to servers, and the credentials Lore stores for the current user.
+///
+/// Lore keeps them encrypted in its per-user directory, or in `LORE_AUTH_PATH`, and puts the key in the
+/// login keychain. Set `LORE_AUTH_STORE=fallback` in tests and CI to keep the key in a plain file beside
+/// them instead.
+namespace lore
+
+/// A secret. Showing one prints `Token(redacted)`; `reveal` gives the text.
+@derive(Eq)
+pub struct Token { priv text: str }
+
+pub fn Token.of(text: str) -> Token { Token { text: text.clone() } }
+
+pub fn Token.reveal(token: Token) -> str { token.text.clone() }
+
+impl std.Show for Token {
+    fn show(_token: Token, mut s: str) { s.push("Token(redacted)") }
+}
+
+@derive(Eq)
+pub struct User {
+    pub id: str
+    /// The ID again if Lore has no name for the user.
+    pub name: str
+    /// The user's stored login, which only the `local_users` calls report.
+    pub session: Option<Session> = .None
+}
+
+/// A stored login, and what Lore reads from its identity token.
+@derive(Eq)
+pub struct Session {
+    /// Only if you asked for tokens.
+    pub token: Option<Token>
+    pub preferred_username: Option<str>
+    pub is_service_account: bool
+    pub expires_ms: Option<u64>
+    pub has_refresh_token: bool
+    pub refresh_expires_ms: Option<u64>
+    /// The token hasn't expired, or a refresh token can still renew it.
+    pub is_valid: bool
+}
+
+/// An entry in the token store: an identity token, which proves who the user is, or an authorization
+/// token, which opens one `resource`, such as a repository.
+@derive(Eq)
+pub struct Credential {
+    /// The service that issued it. OpenID Connect issuers start with `oidc+`.
+    pub auth_url: str
+    /// What an authorization token opens. `.None` for an identity token.
+    pub resource: Option<str>
+    pub user_id: str
+    /// The domains Lore may send the token to.
+    pub authorized_domains: Vec<str>
+    pub expires_ms: Option<u64>
+    /// Only if you asked for it.
+    pub token: Option<Token>
+    /// The token's claims as a JSON object. Only if you asked for them.
+    pub claims: Option<str>
+}
+
+@derive(Eq, Show)
+pub enum LoginProgress {
+    /// Show this to the user, who opens `url` and enters or confirms the code if there is one.
+    ApprovalRequested { url: str, user_code: Option<str> },
+    /// Not approved yet. Lore asks again in `next_poll_s` seconds.
+    Pending { elapsed_s: u64, next_poll_s: u64, remaining_s: u64 },
+}
+
+@derive(Eq)
+pub struct LogOutOptions {
+    /// Omit for every user.
+    pub user_id: Option<str> = .None
+    /// Drop only this resource's authorization token. Lore ignores it without `user_id`.
+    pub resource: Option<str> = .None
+}
+
+priv fn decode_user(ev: Event) -> Option<User> {
+    if ev.tag != LORE_EVENT_AUTH_USER_INFO { return .None }
+    .Some(User { id: event_text(ev, 0), name: event_text(ev, 1) })
+}
+
+priv fn decode_token(text: str) -> Option<Token> {
+    if text.is_empty() { .None } else { .Some(Token.of(text)) }
+}
+
+/// A user with a stored login gets a USER_TOKEN just before the USER_INFO that every user gets.
+priv fn decode_local_user(ev: Event, mut session: Option<(str, Session)>, mut users: Vec<User>) {
+    if ev.tag == LORE_EVENT_AUTH_USER_TOKEN {
+        let d = ev.data.view_of()
+        session = .Some((event_text(ev, 0), Session {
+            token: decode_token(event_text(ev, 2))
+            preferred_username: non_empty(event_text(ev, 3))
+            is_service_account: d[64] != 0
+            expires_ms: non_zero(std.bytes.load_u64_le(d, 72))
+            refresh_expires_ms: non_zero(std.bytes.load_u64_le(d, 80))
+            has_refresh_token: d[88] != 0
+            is_valid: d[89] != 0
+        }))
+    } else if decode_user(ev) is .Some(user) {
+        if session is .Some((id, found)) {
+            if id == user.id { user.session = .Some(found.clone()) }
+        }
+        session = .None
+        users.push(move user)
+    }
+}
+
+priv fn decode_credential(ev: Event) -> Option<Credential> {
+    if ev.tag != LORE_EVENT_AUTH_IDENTITY { return .None }
+    let domains: Vec<str> = []
+    for part in event_text(ev, 3).split(",") {
+        let domain = part.trim()
+        if !domain.is_empty() { domains.push(move domain) }
+    }
+    .Some(Credential {
+        auth_url: event_text(ev, 0)
+        resource: non_empty(event_text(ev, 1))
+        user_id: event_text(ev, 2)
+        authorized_domains: move domains
+        expires_ms: non_zero(std.bytes.load_u64_le(ev.data, 64))
+        token: decode_token(event_text(ev, 4))
+        claims: non_empty(event_text(ev, 5))
+    })
+}
+
+priv fn decode_login_progress(ev: Event) -> Option<LoginProgress> {
+    match ev.tag {
+        LORE_EVENT_AUTH_URL => .Some(.ApprovalRequested { url: event_text(ev, 0), user_code: non_empty(event_text(ev, 1)) })
+        LORE_EVENT_AUTH_PENDING => .Some(.Pending {
+            elapsed_s: std.bytes.load_u64_le(ev.data, 0)
+            next_poll_s: std.bytes.load_u64_le(ev.data, 8)
+            remaining_s: std.bytes.load_u64_le(ev.data, 16)
+        })
+        _ => .None
+    }
+}
+
+/// Lore reads an empty URL as the server of whatever repository the process happens to be in.
+priv fn require_url(url: str, what: str) fails { Error } {
+    if url.is_empty() { fail invalid_arguments("$what must not be empty") }
+}
+
+/// Global arguments for a call about `repo`, or about no repository.
+priv fn auth_globals(repo: Option<Repository>) -> Globals needs { std.mem.Arena } fails { Error } {
+    match repo {
+        .Some(r) => build_globals(r.path, r.config)?
+        .None => Globals {}
+    }
+}
+
+priv struct TokenLogin {
+    remote: str = ""
+    auth_url: str = ""
+    token: str = ""
+    token_type: str = ""
+    client_id: str = ""
+    client_secret: str = ""
+}
+
+priv fn token_login(repo: Option<Repository>, login: TokenLogin) -> User needs { Capi, Sys } fails { Error } {
+    let user: Option<User> = .None
+    provide { std.mem.Arena } {
+        let g = auth_globals(repo)?
+        let args = AuthLoginWithTokenArgs {
+            remote_url: to_text(login.remote)?
+            token: to_text(login.token)?
+            token_type: to_text(login.token_type)?
+            auth_url: to_text(login.auth_url)?
+            client_id: to_text(login.client_id)?
+            client_secret: to_text(login.client_secret)?
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.auth_login_with_token_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev => if decode_user(ev) is .Some(u) { user = .Some(move u) } }?
+    }
+    if move user is .Some(u) { return u }
+    fail internal_error("login did not report a user")
+}
+
+/// Logs in to the server at `remote` and stores the token. Lore only reads the token here. The server
+/// checks it later, when a call presents it. `token_type` is `lore` for a token the service issued, or
+/// another kind the service exchanges for one.
+pub fn log_in(remote: str, token: Token, token_type: str = "lore") -> User needs { Capi, Sys } fails { Error } {
+    require_url(remote, "server URL")?
+    token_login(.None, TokenLogin { remote: remote.clone(), token: token.reveal(), token_type: token_type.clone() })?
+}
+
+/// As `log_in`, naming the authentication service instead of a server. A `lore` token is stored
+/// without contacting anything.
+pub fn log_in_at(auth_url: str, token: Token, token_type: str = "lore") -> User needs { Capi, Sys } fails { Error } {
+    require_url(auth_url, "authentication URL")?
+    token_login(.None, TokenLogin { auth_url: auth_url.clone(), token: token.reveal(), token_type: token_type.clone() })?
+}
+
+/// Logs in to the server at `remote` as a confidential client registered with its service.
+pub fn log_in_client(remote: str, client_id: str, secret: Token) -> User needs { Capi, Sys } fails { Error } {
+    require_url(remote, "server URL")?
+    token_login(.None, TokenLogin { remote: remote.clone(), client_id: client_id.clone(), client_secret: secret.reveal() })?
+}
+
+/// As `lore.log_in`, for the repository's own server.
+pub fn Repository.log_in(repo: Repository, token: Token, token_type: str = "lore") -> User needs { Capi, Sys } fails { Error } {
+    token_login(.Some(repo.clone()), TokenLogin { token: token.reveal(), token_type: token_type.clone() })?
+}
+
+priv fn interactive_login(repo: Option<Repository>, remote: str, reuse_session: bool, update: Update<LoginProgress> -> ()) -> User needs { Capi, Sys } fails { Error } {
+    let user: Option<User> = .None
+    provide { std.mem.Arena } {
+        let g = auth_globals(repo)?
+        let args = AuthLoginInteractiveArgs {
+            remote_url: to_text(remote)?
+            no_browser: 1
+            reuse_session: if reuse_session { 1 } else { 0 }
+            ..AuthLoginInteractiveArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.auth_login_interactive_async(g, args, move pump.callback())
+        Pump.each_including_logs(move pump) { ev =>
+            if ev.log_entry() is .Some(entry) { update(.Log(move entry)) }
+            else if decode_login_progress(ev) is .Some(p) { update(.Progress(move p)) }
+            else if decode_user(ev) is .Some(u) { user = .Some(move u) }
+        }?
+    }
+    if move user is .Some(u) { return u }
+    fail internal_error("login did not report a user")
+}
+
+/// Logs in to the server at `remote` by having the user approve it in a browser. This never opens the
+/// browser: `update` gets the URL and code to show. Blocks until the user approves or the login
+/// expires, and can't be cancelled. `reuse_session` returns a stored login that is still valid.
+pub fn log_in_interactively(remote: str, reuse_session: bool, update: Update<LoginProgress> -> ()) -> User needs { Capi, Sys } fails { Error } {
+    require_url(remote, "server URL")?
+    interactive_login(.None, remote, reuse_session, update)?
+}
+
+/// As `lore.log_in_interactively`, for the repository's own server.
+pub fn Repository.log_in_interactively(repo: Repository, reuse_session: bool, update: Update<LoginProgress> -> ()) -> User needs { Capi, Sys } fails { Error } {
+    interactive_login(.Some(repo.clone()), "", reuse_session, update)?
+}
+
+/// Everything in the token store, for every service. Reads no network.
+pub fn credentials(with_tokens: bool = false) -> Vec<Credential> needs { Capi, Sys } fails { Error } {
+    let found: Vec<Credential> = []
+    let args = AuthListArgs { with_token: if with_tokens { 1 } else { 0 } }
+    let pump = Pump.open_or_fail()?
+    Capi.auth_list_async(Globals {}, args, move pump.callback())
+    Pump.each(move pump) { ev => if decode_credential(ev) is .Some(c) { found.push(move c) } }?
+    found
+}
+
+priv fn drop_credentials(repo: Option<Repository>, auth_url: str, options: LogOutOptions) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = auth_globals(repo)?
+        let args = AuthLogoutArgs {
+            auth_url: to_text(auth_url)?
+            resource: to_optional_text(options.resource)?
+            user_id: to_optional_text(options.user_id)?
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.auth_logout_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+/// Drops stored credentials for one service, named as `Credential.auth_url` names it. Finding none
+/// isn't an error. This doesn't revoke refresh tokens: `Repository.log_out` does.
+pub fn log_out_at(auth_url: str, options: LogOutOptions = LogOutOptions {}) needs { Capi, Sys } fails { Error } {
+    require_url(auth_url, "authentication URL")?
+    drop_credentials(.None, auth_url, options)?
+}
+
+/// Drops stored credentials for the repository's server, then revokes their refresh tokens if the
+/// service can. If revoking fails this fails, but the credentials are already gone.
+pub fn Repository.log_out(repo: Repository, options: LogOutOptions = LogOutOptions {}) needs { Capi, Sys } fails { Error } {
+    drop_credentials(.Some(repo.clone()), "", options)?
+}
+
+/// Empties the token store.
+pub fn clear_credentials() needs { Capi, Sys } fails { Error } {
+    let pump = Pump.open_or_fail()?
+    Capi.auth_clear_async(Globals {}, AuthClearArgs {}, move pump.callback())
+    Pump.each(move pump) { _ => () }?
+}
+
+priv fn stored_users(repo: Option<Repository>, auth_url: str, ids: Vec<str>, with_tokens: bool) -> Vec<User> needs { Capi, Sys } fails { Error } {
+    let users: Vec<User> = []
+    let session: Option<(str, Session)> = .None
+    provide { std.mem.Arena } {
+        let g = auth_globals(repo)?
+        let names = text_array_from_vec(ids)?
+        defer text_array_release(move names)
+        let args = AuthLocalUserInfoArgs {
+            auth_endpoint: to_text(auth_url)?
+            user_ids: text_array_as_texts(names)
+            with_identity_token: if with_tokens { 1 } else { 0 }
+            ..AuthLocalUserInfoArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.auth_local_user_info_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev => decode_local_user(ev, mut session, mut users) }?
+    }
+    users
+}
+
+/// These users as the stored tokens for one service describe them, or the first user with one if
+/// `ids` is empty. Reads no network. A user without a stored token comes back with no session.
+pub fn local_users(auth_url: str, ids: Vec<str> = [], with_tokens: bool = false) -> Vec<User> needs { Capi, Sys } fails { Error } {
+    require_url(auth_url, "authentication URL")?
+    stored_users(.None, auth_url, ids, with_tokens)?
+}
+
+/// As `lore.local_users`, for the repository's own server. Empty `ids` means the configured identity.
+/// Online, Lore first renews an expired token if it can.
+pub fn Repository.local_users(repo: Repository, ids: Vec<str> = [], with_tokens: bool = false) -> Vec<User> needs { Capi, Sys } fails { Error } {
+    stored_users(.Some(repo.clone()), "", ids, with_tokens)?
+}
+
+/// These users as the server's directory names them, in no particular order, or the current user if
+/// `ids` is empty.
+pub fn Repository.users(repo: Repository, ids: Vec<str> = []) -> Vec<User> needs { Capi, Sys } fails { Error } {
+    let users: Vec<User> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let names = text_array_from_vec(ids)?
+        defer text_array_release(move names)
+        let pump = Pump.open_or_fail()?
+        Capi.auth_user_info_async(g, AuthUserInfoArgs { user_ids: text_array_as_texts(names) }, move pump.callback())
+        Pump.each(move pump) { ev => if decode_user(ev) is .Some(u) { users.push(move u) } }?
+    }
+    users
+}
+
+/// The authorization token that calls on this repository present, from the store or freshly
+/// exchanged, with its claims.
+pub fn Repository.authorization(repo: Repository) -> Credential needs { Capi, Sys } fails { Error } {
+    let found: Option<Credential> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = AuthLocalUserInfoArgs { with_access_token: 1, with_claims: 1, ..AuthLocalUserInfoArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.auth_local_user_info_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev => if decode_credential(ev) is .Some(c) { found = .Some(move c) } }?
+    }
+    if move found is .Some(c) { return c }
+    fail internal_error("Lore did not report an authorization token")
+}

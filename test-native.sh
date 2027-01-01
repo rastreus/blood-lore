@@ -9,4 +9,5 @@ cp lore/vendor/lib/liblore.dylib build/lib/
 blood build integration.main "$@" -o build/integration
 scratch=$(mktemp -d "$PWD/build/scratch/integration.XXXXXX")
 mkdir "$scratch/home" "$scratch/work"
-HOME="$scratch/home" build/integration "$scratch/work"
+# Without the fallback Lore would put the token store's key in the login keychain
+HOME="$scratch/home" LORE_AUTH_STORE=fallback build/integration "$scratch/work"

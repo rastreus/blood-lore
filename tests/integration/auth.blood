@@ -1,0 +1,209 @@
+/// Logging in, the token store, and what a server that demands tokens does with them.
+namespace integration
+
+priv fn b64url(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<u8> = Vec.filled(std.enc.base64_encoded_len(bytes.len(), .UrlNoPad), 0)
+    let _ = std.enc.base64_encode_into(bytes, .UrlNoPad, mut out.items.slice_mut(0, out.len()))
+    std.text.from_utf8_lossy(out)
+}
+
+/// A token nobody signed. Lore stores one without checking, and leaves that to the server.
+priv fn unsigned_token(subject: str, domain: str, expires_s: u64) -> lore.Token {
+    let head = b64url("{\"alg\":\"ES256\",\"typ\":\"JWT\"}")
+    let claims = b64url("{\"iss\":\"https://issuer.example.test\",\"sub\":\"$subject\",\"aud\":[\"blood-lore\"],\"iat\":1,\"exp\":$expires_s,\"preferred_username\":\"$subject.name\",\"root_domains\":[\"$domain\"]}")
+    lore.Token.of("$head.$claims.${b64url("not a signature")}")
+}
+
+/// The token store, which needs neither a server nor a repository.
+priv fn check_token_store() needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let service = "ucs-auth://auth.example.test"
+    let later: u64 = 4102444800
+    lore.clear_credentials()?
+    expect(lore.credentials()?.is_empty() && lore.local_users(service)?.is_empty(), "token store", "not empty")?
+    expect(lore.local_users(service, ["bob"])? == [lore.User { id: "bob", name: "bob" }], "token store", "unknown user")?
+
+    let token = unsigned_token("alice", "example.test", later)
+    let alice = lore.log_in_at(service, token)?
+    expect(alice == lore.User { id: "alice", name: "alice.name" }, "log_in_at", "wrong user ${alice.id} ${alice.name}")?
+    let stored = lore.credentials()?
+    expect(stored.len() == 1 && stored[0].auth_url == service && stored[0].user_id == "alice", "credentials", "wrong entry")?
+    expect(stored[0].resource.is_none() && stored[0].token.is_none() && stored[0].expires_ms == .Some(later * 1000), "credentials", "wrong kind, token or expiry")?
+    expect(stored[0].authorized_domains == ["example.test", "auth.example.test"], "credentials", "wrong domains")?
+    expect(lore.credentials(true)?[0].token == .Some(token.clone()), "credentials", "token not returned when asked for")?
+
+    let users = lore.local_users(service, ["alice", "bob"], true)?
+    let .Some(session) = users[0].session else { fail TestFailed { name: "local_users", why: "no session" } }
+    expect(users.len() == 2 && users[1].session.is_none() && session.token == .Some(token.clone()), "local_users", "wrong users or token")?
+    expect(session.is_valid && !session.has_refresh_token && session.expires_ms == .Some(later * 1000), "local_users", "wrong session")?
+    expect(session.preferred_username == .Some("alice.name"), "local_users", "wrong username")?
+    pass("token login, credentials and sessions, with tokens only when asked for")?
+
+    let _ = lore.log_in_at(service, unsigned_token("carol", "example.test", 1000))?
+    let .Some(old) = lore.local_users(service, ["carol"])?[0].session else { fail TestFailed { name: "expired", why: "no session" } }
+    expect(!old.is_valid && old.expires_ms == .Some(1000000), "expired", "an expired token is stored, but isn't valid")?
+
+    expect_failure(try lore.log_in_at(service, unsigned_token("eve", "elsewhere.test", later)), -1, "example.test", "token for another domain")?
+    expect_failure(try lore.log_in_at(service, lore.Token.of("not a token")), -1, "", "malformed token")?
+    expect_failure(try lore.log_in_at("", token), 3, "must not be empty", "empty service")?
+    expect_failure(try lore.log_in("", token), 3, "must not be empty", "empty server")?
+    expect_failure(try lore.log_in_interactively("", false) { _ => () }, 3, "must not be empty", "empty interactive server")?
+    expect_failure(try lore.log_out_at(""), 3, "must not be empty", "empty logout")?
+    expect_failure(try lore.local_users(""), 3, "must not be empty", "empty local_users")?
+    expect_failure(try lore.log_in("lore://127.0.0.1:1", token), 28, "", "login with no server there")?
+    expect(lore.credentials()?.len() == 2, "refused logins", "a refused login was stored")?
+    pass("expired tokens are stored as invalid, and foreign or malformed ones refused")?
+
+    lore.log_out_at("lore://auth.example.test:41337")?
+    expect(lore.credentials()?.len() == 2, "log_out_at", "a server URL matched a service")?
+    lore.log_out_at(service, .{ user_id: .Some("carol") })?
+    expect(lore.credentials()?.len() == 1, "log_out_at", "wrong user removed")?
+    lore.log_out_at(service)?
+    expect(lore.credentials()?.is_empty(), "log_out_at", "still logged in")?
+    lore.log_out_at(service)?
+    pass("log_out_at drops one user or all, and isn't bothered by none")?
+}
+
+priv fn check_offline_auth(repo: lore.Repository) needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let online = lore.Repository.open(repo.path, .{ offline: false })?
+    expect_failure(try online.log_out(), 111, "No remote configured", "log_out without a server")?
+    expect_failure(try online.local_users(), 111, "No remote configured", "local_users without a server")?
+    expect_failure(try online.authorization(), 111, "No remote configured", "authorization without a server")?
+    pass("repository logins without a server fail with NoRemote (111)")?
+}
+
+priv fn check_open_server_auth(base: str, remote: str) needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let none = "No authentication configured on server"
+    expect_failure(try lore.log_in(remote, unsigned_token("alice", "127.0.0.1", 4102444800)), 9, none, "log_in")?
+    expect_failure(try lore.log_in_interactively(remote, false) { _ => () }, 9, none, "log_in_interactively")?
+    let repo = lore.Repository.open("$base/source", .{ identity: .Some(WHO), offline: false })?
+    expect_failure(try repo.authorization(), 9, none, "authorization")?
+    expect_failure(try repo.local_users(), 9, none, "local_users")?
+    expect_failure(try repo.log_out(), 9, none, "log_out")?
+    let users = repo.users(["alice", "bob"])?
+    expect(users.len() == 2 && users.contains(lore.User { id: "bob", name: "bob" }), "users", "expected IDs for names")?
+    pass("a server without authentication refuses logins with NotSupported (9) and names users by ID")?
+}
+
+priv fn saved_token(tokens: str, who: str) -> lore.Token needs { std.sys.Fs } fails { std.sys.IoError } {
+    lore.Token.of(std.text.from_utf8_lossy(std.sys.Fs.read("$tokens/$who")?))
+}
+
+/// Against a server that checks tokens, with the identity provider in identity.py behind it.
+priv fn check_auth(base: str, remote: str, tokens: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let as_alice = lore.Repository.Config { identity: .Some("alice"), offline: false }
+    expect_failure(try lore.Repository.clone_from("$remote/nothing", "$base/refused", .{ config: as_alice.clone() }), 16, "Not authenticated", "no login")?
+    let alice_token = saved_token(tokens, "alice")?
+    let bob_token = saved_token(tokens, "bob")?
+    expect(lore.log_in(remote, alice_token)? == lore.User { id: "alice", name: "Alice" }, "log_in", "wrong user")?
+    let service = lore.credentials()?[0].auth_url
+    expect(service.starts_with("oidc+http://127.0.0.1:"), "log_in", "unexpected service $service")?
+
+    let repo = online_repo(base, remote, "auth", as_alice)?
+    let first = commit_file(repo, "f.txt", "one")?
+    expect(repo.push()?.revision == .Some(first.id), "push", "wrong revision")?
+    let users = repo.users(["alice", "bob"])?
+    expect(users.len() == 2 && users.contains(lore.User { id: "alice", name: "Alice" }) && users.contains(lore.User { id: "bob", name: "bob" }), "users", "wrong names")?
+    let grant = repo.authorization()?
+    expect(grant.user_id == "alice" && grant.resource == .Some(repo.id.to_hex()) && grant.token.is_some(), "authorization", "wrong user or resource")?
+    expect(grant.claims is .Some(c) && c.contains("\"sub\":\"alice\""), "authorization", "missing claims")?
+    expect(lore.credentials()?.len() == 2, "authorization", "expected an identity and an authorization token")?
+    pass("log in, push, and read the authorization token and its claims")?
+
+    // Lore stores any token that names the server. Only the server can tell a bad one.
+    let _ = lore.log_in(remote, saved_token(tokens, "expired")?)?
+    let _ = lore.log_in(remote, saved_token(tokens, "forged")?)?
+    let .Some(stale) = lore.local_users(service, ["expired"])?[0].session else { fail TestFailed { name: "expired", why: "no session" } }
+    expect(!stale.is_valid && !stale.has_refresh_token, "expired", "should not be valid")?
+    expect_failure(try lore.Repository.clone_from("$remote/auth", "$base/expired", .{ config: .{ identity: .Some("expired"), offline: false } }), 16, "Not authenticated", "expired token")?
+    expect_failure(try lore.Repository.clone_from("$remote/auth", "$base/forged", .{ config: .{ identity: .Some("forged"), offline: false } }), 17, "Not authorized", "forged token")?
+    pass("an expired token fails with NotAuthenticated (16), a forged one with NotAuthorized (17)")?
+
+    // A build machine can pass a token with each call and store nothing.
+    lore.clear_credentials()?
+    let bot = lore.Repository.clone_from("$remote/auth", "$base/given", .{ config: .{ offline: false, identity_token: .Some(bob_token.clone()) } })?
+    let second = commit_file(bot, "f.txt", "two")?
+    expect(bot.push()?.revision == .Some(second.id) && second.creator() == .Some("bob"), "identity_token", "wrong revision or author")?
+    let _ = lore.Repository.clone_from("$remote/auth", "$base/given-access", .{ config: .{ offline: false, access_token: .Some(bob_token.clone()) } })?
+    expect(lore.credentials()?.is_empty(), "given tokens", "a given token was stored")?
+    expect_failure(try lore.Repository.clone_from("$remote/auth", "$base/both", .{ config: .{ identity: .Some("bob"), offline: false, identity_token: .Some(bob_token.clone()) } }), 3, "already names the identity", "token and identity")?
+    expect_failure(try lore.Repository.clone_from("$remote/auth", "$base/junk", .{ config: .{ offline: false, access_token: .Some(lore.Token.of("junk")) } }), 3, "not a JSON Web Token", "junk access token")?
+    pass("identity_token and access_token work per call and leave the store empty")?
+
+    check_interactive(repo, remote, service)?
+
+    expect(lore.log_in_client(remote, "build-bot", lore.Token.of("correct horse"))?.id == "build-bot", "log_in_client", "wrong user")?
+    expect_failure(try lore.log_in_client(remote, "build-bot", lore.Token.of("wrong")), 16, "Not authenticated", "wrong client secret")?
+    expect_failure(try lore.log_in(remote, lore.Token.of("key"), "api-key"), 16, "Not authenticated", "unknown token type")?
+    pass("a registered client logs in with its secret")?
+
+    repo.log_out()?
+    expect(lore.credentials()?.is_empty(), "log_out", "still logged in")?
+    let _ = repo.log_in(alice_token)?
+    let _ = lore.log_in(remote, bob_token)?
+    check_two_client_locks(base, remote)?
+}
+
+priv fn check_interactive(repo: lore.Repository, remote: str, service: str) needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let steps: Vec<lore.LoginProgress> = []
+    let dana = lore.log_in_interactively(remote, false) { update =>
+        if update is .Progress(p) { steps.push(p.clone()) }
+    }?
+    expect(dana == lore.User { id: "dana", name: "Dana" } && steps.len() >= 2, "interactive", "wrong user or too few updates")?
+    expect(steps[0] is .ApprovalRequested { url, user_code } && url.ends_with("/activate") && user_code == .Some("ABCD-EFGH"), "interactive", "wrong page or code")?
+    expect(steps[1] is .Pending { next_poll_s, remaining_s, .. } && next_poll_s == 1 && remaining_s > 0 && remaining_s <= 60, "interactive", "wrong wait")?
+    let again: u64 = 0
+    let reused = lore.log_in_interactively(remote, true) { _ => again += 1 }?
+    expect(reused == dana && again == 0, "reuse_session", "started a new login")?
+    pass("interactive login reports the page, code and waits, and reuse_session skips them")?
+
+    expect_failure(try lore.log_in_interactively(remote, false) { _ => () }, 16, "Not authenticated", "denied login")?
+    expect_failure(try lore.log_in_interactively(remote, false) { _ => () }, -1, "expired before it was approved", "lapsed login")?
+    pass("a denied login fails with NotAuthenticated (16), a lapsed one with Internal (-1)")?
+
+    // Erin's identity token arrives expired, with a refresh token to renew it.
+    let _ = repo.log_in_interactively(false) { _ => () }?
+    let .Some(before) = lore.local_users(service, ["erin"])?[0].session else { fail TestFailed { name: "refresh", why: "no session" } }
+    expect(before.has_refresh_token && before.is_valid, "refresh", "should be valid through its refresh token")?
+    let .Some(renewed) = repo.local_users(["erin"])?[0].session else { fail TestFailed { name: "refresh", why: "lost the session" } }
+    expect((renewed.expires_ms ?? 0) > (before.expires_ms ?? 0) + 60000, "refresh", "not renewed")?
+    pass("Lore renews an expired token through its refresh token")?
+
+    // test-server.py checks that the provider was asked to revoke erin's login and not dana's.
+    lore.log_out_at(service, .{ user_id: .Some("dana") })?
+    repo.log_out(.{ user_id: .Some("erin") })?
+    for c in lore.credentials()? {
+        expect(c.user_id != "dana" && c.user_id != "erin", "log_out", "${c.user_id} is still logged in")?
+    }
+    pass("log_out and log_out_at drop one user's credentials")?
+}
+
+/// In a new process after `check_auth`: logins and locks outlast the one that made them, and a
+/// subscription ends with its server. test-server.py stops the server when it sees `watching`.
+priv fn check_auth_restart(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let alice = lore.Repository.open("$base/locks", .{ identity: .Some("alice"), offline: false })?
+    let bob = lore.Repository.open("$base/locks-bob", .{ identity: .Some("bob"), offline: false })?
+    let held = alice.locks()?
+    expect(held.len() == 1 && held[0].owner == "bob", "restart", "bob's lock did not outlast his process")?
+    expect_failure(try alice.lock(["a.bin"]), -1, "resource already locked", "lock after restart")?
+    expect(bob.unlock(["a.bin"])? == ["a.bin"] && alice.lock(["a.bin"])?.acquired == ["a.bin"], "restart", "handover failed")?
+    pass("a new process finds the stored logins and bob's lock, and hands it over")?
+
+    let sub = alice.subscribe()?
+    let broke: Option<lore.Error> = .None
+    let quiet = false
+    let marked = true
+    try {
+        std.sys.write_text("$base/watching", "")?
+        quiet = sub.next(.Some(20000))?.is_none() && !sub.is_open()
+    } catch {
+        lore.Error { code, kind, message, trace } => broke = .Some(lore.Error { code, kind, message, trace })
+        std.sys.IoError { .. } => marked = false
+    }
+    lore.Subscription.close(move sub)
+    if move broke is .Some(e) { fail e }
+    expect(marked && quiet, "server stop", "the subscription did not end")?
+    pass("a subscription ends without an error when its server stops")?
+}
