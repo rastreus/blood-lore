@@ -1,0 +1,526 @@
+/// Branch diffs, merges, conflict resolution, revert, and cherry-pick operations.
+namespace lore
+
+/// A file left in conflict by a merge, sync, revert, or cherry-pick.
+@derive(Eq)
+pub struct MergeConflict {
+    pub path: str
+    pub action: FileAction = .Keep
+    pub kind: Option<NodeKind> = .None
+    pub resolution: Option<MergeSide> = .None
+}
+
+pub fn MergeConflict.base_path(c: MergeConflict) -> str { "${c.path}~base" }
+pub fn MergeConflict.mine_path(c: MergeConflict) -> str { "${c.path}~mine" }
+pub fn MergeConflict.theirs_path(c: MergeConflict) -> str { "${c.path}~theirs" }
+
+/// Options for `merge_branch`, `revert`, and `cherry_pick`.
+@derive(Eq)
+pub struct MergeOptions {
+    pub message: Option<str> = .None
+    pub committing: bool = true
+    pub ignore_links: bool = false
+}
+
+/// Outcome of a merge, revert, or cherry-pick.
+@derive(Eq)
+pub struct MergeResult {
+    pub source_revision: Option<RevisionId>
+    pub revision: Option<Revision>
+    pub conflicts: Vec<MergeConflict>
+}
+
+pub fn MergeResult.has_conflicts(r: MergeResult) -> bool { !r.conflicts.is_empty() }
+
+pub fn MergeResult.conflict_paths(r: MergeResult) -> Vec<str> {
+    let paths: Vec<str> = []
+    for c in r.conflicts {
+        paths.push(c.path.clone())
+    }
+    paths
+}
+
+/// Options for `branch_diff`.
+@derive(Eq)
+pub struct BranchDiffOptions {
+    pub path: Option<str> = .None
+    pub auto_merge: bool = true
+}
+
+/// A file change predicted by `branch_diff`.
+@derive(Eq)
+pub struct BranchDiffChange {
+    pub path: str
+    pub previous_path: Option<str>
+    pub action: FileAction
+    pub auto_merged: bool
+}
+
+/// A conflict predicted by `branch_diff` with both sides' changes.
+@derive(Eq)
+pub struct BranchDiffConflict {
+    pub source: BranchDiffChange
+    pub target: BranchDiffChange
+}
+
+/// Preview of changes and conflicts when merging `source` into `target`.
+@derive(Eq)
+pub struct BranchDiff {
+    pub source_revision: Option<RevisionId>
+    pub target_revision: Option<RevisionId>
+    pub base_revision: Option<RevisionId>
+    pub changes: Vec<BranchDiffChange>
+    pub conflicts: Vec<BranchDiffConflict>
+}
+
+priv fn decode_branch_diff_node(data: [u8], offset: u64, path: str, from: str) -> BranchDiffChange {
+    BranchDiffChange {
+        path: path.clone()
+        previous_path: non_empty(from)
+        action: FileAction.from_raw(std.bytes.load_u32_le(data, offset))
+        auto_merged: data[offset + 24] != 0
+    }
+}
+
+priv fn assemble_branch_diff(events: Vec<Event>) -> BranchDiff {
+    let diff = BranchDiff {
+        source_revision: .None
+        target_revision: .None
+        base_revision: .None
+        changes: []
+        conflicts: []
+    }
+    for ev in events {
+        if ev.tag == LORE_EVENT_BRANCH_DIFF_BEGIN && ev.data.len() >= 160 {
+            diff.source_revision = revision_id_from_slice(ev.data[32..64])
+            diff.target_revision = revision_id_from_slice(ev.data[96..128])
+            diff.base_revision = revision_id_from_slice(ev.data[128..160])
+        } else if ev.tag == LORE_EVENT_BRANCH_DIFF_CHANGE && ev.data.len() >= 48 {
+            diff.changes.push(decode_branch_diff_node(ev.data, 0, event_text(ev, 0), event_text(ev, 1)))
+        } else if ev.tag == LORE_EVENT_BRANCH_DIFF_CONFLICT && ev.data.len() >= 96 {
+            let source = decode_branch_diff_node(ev.data, 0, event_text(ev, 0), event_text(ev, 1))
+            let target = decode_branch_diff_node(ev.data, 48, event_text(ev, 2), event_text(ev, 3))
+            diff.conflicts.push(BranchDiffConflict { source, target })
+        }
+    }
+    diff
+}
+
+priv fn conflict_from_status(path: str, files: [FileStatus]) -> MergeConflict {
+    for f in files {
+        if f.path == path {
+            return MergeConflict {
+                path: path.clone()
+                action: f.action
+                kind: f.kind
+                resolution: f.conflict_resolution
+            }
+        }
+    }
+    MergeConflict { path: path.clone() }
+}
+
+priv fn has_unresolved_file(path: str, files: [FileStatus]) -> bool {
+    for f in files {
+        if f.path == path && f.conflicted {
+            return true
+        }
+    }
+    false
+}
+
+priv fn assemble_merge_result(events: Vec<Event>, repo_id: RepositoryId, state: Status, is_branch_merge: bool) -> MergeResult fails { Error } {
+    let source: Option<RevisionId> = .None
+    let saw_begin = false
+    let raw_conflicts: Vec<str> = []
+    for ev in events {
+        if (ev.tag == LORE_EVENT_BRANCH_MERGE_START_BEGIN || ev.tag == LORE_EVENT_REVERT_START_BEGIN || ev.tag == LORE_EVENT_CHERRY_PICK_START_BEGIN) && ev.data.len() >= 48 {
+            source = revision_id_from_slice(ev.data[16..48])
+            saw_begin = true
+        } else if ev.tag == LORE_EVENT_BRANCH_MERGE_CONFLICT_FILE || ev.tag == LORE_EVENT_REVERT_CONFLICT_FILE || ev.tag == LORE_EVENT_CHERRY_PICK_CONFLICT_FILE {
+            let path = event_text(ev, 0)
+            if !path.is_empty() {
+                raw_conflicts.push(path)
+            }
+        }
+    }
+    if !saw_begin || source.is_none() {
+        fail internal_error("merge operation did not report a source revision")
+    }
+    let revision = assemble_commit_revision(events, repo_id)
+    // A conflict in a linked repository stops the merge before this repository begins,
+    // leaving no commit and a stale or empty merged_revision in status.
+    if is_branch_merge && revision.is_none() && state.merged_revision != source {
+        source = .None
+    }
+    let seen = std.Set.new<str>()
+    let conflicts: Vec<MergeConflict> = []
+    for path in raw_conflicts {
+        if has_unresolved_file(path, state.files) && seen.insert(path.clone()) {
+            conflicts.push(conflict_from_status(path, state.files))
+        }
+    }
+    MergeResult { source_revision: source, revision: move revision, conflicts: move conflicts }
+}
+
+priv fn collect_conflict_action_paths(events: Vec<Event>) -> Vec<str> {
+    let seen = std.Set.new<str>()
+    let paths: Vec<str> = []
+    for ev in events {
+        let path: Option<str> = match ev.tag {
+            LORE_EVENT_BRANCH_MERGE_RESOLVE_FILE => .Some(event_text(ev, 0))
+            LORE_EVENT_BRANCH_MERGE_UNRESOLVE_FILE => .Some(event_text(ev, 0))
+            LORE_EVENT_REVERT_RESOLVE_FILE => .Some(event_text(ev, 0))
+            LORE_EVENT_REVERT_UNRESOLVE_FILE => .Some(event_text(ev, 0))
+            // Resolving with a side stages that file; FILE_STAGE_FILE has from_path at 0 and path at 1.
+            LORE_EVENT_FILE_STAGE_FILE => .Some(event_text(ev, 1))
+            _ => .None
+        }
+        if path is .Some(p) && !p.is_empty() && seen.insert(p.clone()) {
+            paths.push(p)
+        }
+    }
+    paths
+}
+
+priv fn merge_state(repo: Repository, include_files: bool) -> Status needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = StatusArgs {
+            staged: if include_files { 1 } else { 0 }
+            revision_only: if include_files { 0 } else { 1 }
+            ..StatusArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_status_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let status = Status.empty()
+    for ev in events {
+        if ev.tag == LORE_EVENT_REPOSITORY_STATUS_REVISION {
+            decode_status_revision(ev, mut status)
+        } else if include_files && ev.tag == LORE_EVENT_REPOSITORY_STATUS_FILE {
+            if decode_status_file(ev) is .Some(file) {
+                status.files.push(move file)
+            }
+        }
+    }
+    status
+}
+
+priv fn is_revert_in_progress(repo: Repository) -> bool needs { Capi, Sys } fails { Error } {
+    let state = merge_state(repo, false)?
+    state.merged_revision.is_none()
+}
+
+priv fn is_wrong_merge_type(e: Error) -> bool {
+    e.kind == .Internal && e.message.contains("Invalid merge type")
+}
+
+/// Compares `source` against `target` as merging `source` into `target` would.
+pub fn Repository.branch_diff(repo: Repository, source: str, target: str, options: BranchDiffOptions = BranchDiffOptions {}) -> BranchDiff needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchDiffArgs {
+            source: to_text(source)?
+            target: to_text(target)?
+            path: to_optional_text(options.path)?
+            auto_resolve: if options.auto_merge { 1 } else { 0 }
+            ..BranchDiffArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_diff_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    assemble_branch_diff(events)
+}
+
+/// Merges `name` into the current branch.
+///
+/// Commits automatically when there are no conflicts and `options.committing` is `true`.
+/// Otherwise the merge stays open with conflicts returned as data in `MergeResult.conflicts`.
+pub fn Repository.merge_branch(repo: Repository, name: str, options: MergeOptions = MergeOptions {}) -> MergeResult needs { Capi, Sys } fails { Error } {
+    if name.is_empty() {
+        fail invalid_arguments("branch name must not be empty")
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchMergeStartArgs {
+            branch: to_text(name)?
+            message: to_optional_text(options.message)?
+            no_commit: if options.committing { 0 } else { 1 }
+            ignore_links: if options.ignore_links { 1 } else { 0 }
+            ..BranchMergeStartArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_merge_start_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let state = merge_state(repo, true)?
+    assemble_merge_result(events, repo.id, state, true)?
+}
+
+/// Merges the current branch into `target` directly on the server.
+pub fn Repository.merge_into(repo: Repository, target: str, message: str, ignore_links: bool = false) -> Revision needs { Capi, Sys } fails { Error } {
+    if target.is_empty() {
+        fail invalid_arguments("target branch name must not be empty")
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchMergeIntoArgs {
+            branch: to_text(target)?
+            message: to_text(message)?
+            ignore_links: if ignore_links { 1 } else { 0 }
+            ..BranchMergeIntoArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_merge_into_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let merged_id: Option<RevisionId> = .None
+    for ev in events {
+        if ev.tag == LORE_EVENT_BRANCH_MERGE_INTO_REVISION && ev.data.len() >= 40 {
+            merged_id = revision_id_from_slice(ev.data[0..32])
+        }
+    }
+    match merged_id {
+        .Some(id) => repo.revision(RevisionSpecifier.id(id))?
+        .None => fail internal_error("merge_into did not report a revision")
+    }
+}
+
+/// Applies the inverse of `spec`'s changes to the current branch.
+pub fn Repository.revert(repo: Repository, spec: RevisionSpecifier, options: MergeOptions = MergeOptions {}) -> MergeResult needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RevisionRevertArgs {
+            revision: to_text(spec.raw)?
+            message: to_optional_text(options.message)?
+            no_commit: if options.committing { 0 } else { 1 }
+            ..RevisionRevertArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_revert_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let state = merge_state(repo, true)?
+    assemble_merge_result(events, repo.id, state, false)?
+}
+
+/// Applies the changes introduced by `spec` onto the current branch.
+pub fn Repository.cherry_pick(repo: Repository, spec: RevisionSpecifier, options: MergeOptions = MergeOptions {}) -> MergeResult needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RevisionCherryPickArgs {
+            revision: to_text(spec.raw)?
+            message: to_optional_text(options.message)?
+            no_commit: if options.committing { 0 } else { 1 }
+            ..RevisionCherryPickArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_cherry_pick_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let state = merge_state(repo, true)?
+    assemble_merge_result(events, repo.id, state, false)?
+}
+
+/// Lists unresolved file conflicts held by the open merge, enriched from offline status.
+pub fn Repository.merge_conflicts(repo: Repository) -> Vec<MergeConflict> needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = BranchMergeConflictsListArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.branch_merge_conflicts_list_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let state = merge_state(repo, true)?
+    let seen = std.Set.new<str>()
+    let conflicts: Vec<MergeConflict> = []
+    for ev in events {
+        if ev.tag == LORE_EVENT_BRANCH_MERGE_CONFLICT_FILE {
+            let path = event_text(ev, 0)
+            if !path.is_empty() && seen.insert(path.clone()) {
+                conflicts.push(conflict_from_status(path, state.files))
+            }
+        }
+    }
+    conflicts
+}
+
+priv fn run_resolve_merge(repo: Repository, paths: Vec<str>, side: MergeSide) -> Vec<Event> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let texts = text_array_as_texts(arr)
+        let pump = Pump.open_or_fail()?
+        match side {
+            .Merged => Capi.branch_merge_resolve_async(g, BranchMergeResolveArgs { paths: texts }, move pump.callback())
+            .Mine => Capi.branch_merge_resolve_mine_async(g, BranchMergeResolveMineArgs { paths: texts }, move pump.callback())
+            .Theirs => Capi.branch_merge_resolve_theirs_async(g, BranchMergeResolveTheirsArgs { paths: texts }, move pump.callback())
+        }
+        Pump.collect(move pump)?
+    }
+}
+
+priv fn run_resolve_revert(repo: Repository, paths: Vec<str>, side: MergeSide) -> Vec<Event> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let texts = text_array_as_texts(arr)
+        let pump = Pump.open_or_fail()?
+        match side {
+            .Merged => Capi.revision_revert_resolve_async(g, RevisionRevertResolveArgs { paths: texts }, move pump.callback())
+            .Mine => Capi.revision_revert_resolve_mine_async(g, RevisionRevertResolveMineArgs { paths: texts }, move pump.callback())
+            .Theirs => Capi.revision_revert_resolve_theirs_async(g, RevisionRevertResolveTheirsArgs { paths: texts }, move pump.callback())
+        }
+        Pump.collect(move pump)?
+    }
+}
+
+/// Resolves conflicts in the open merge or revert using `side` (defaults to `.Merged`).
+///
+/// With `.Merged`, files must already be written without conflict markers; Lore skips files
+/// that still contain markers. With `.Mine` or `.Theirs`, Lore replaces each file with that side.
+pub fn Repository.resolve_conflicts(repo: Repository, paths: Vec<str>, side: MergeSide = .Merged) -> Vec<str> needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() {
+        fail invalid_arguments("resolve_conflicts requires at least one path")
+    }
+    let events = if is_revert_in_progress(repo)? {
+        try {
+            run_resolve_revert(repo, paths, side)?
+        } catch {
+            e => if is_wrong_merge_type(e) { run_resolve_merge(repo, paths, side)? } else { fail e }
+        }
+    } else {
+        run_resolve_merge(repo, paths, side)?
+    }
+    collect_conflict_action_paths(events)
+}
+
+priv fn run_unresolve_merge(repo: Repository, paths: Vec<str>) -> Vec<Event> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let pump = Pump.open_or_fail()?
+        Capi.branch_merge_unresolve_async(g, BranchMergeUnresolveArgs { paths: text_array_as_texts(arr) }, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+priv fn run_unresolve_revert(repo: Repository, paths: Vec<str>) -> Vec<Event> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let pump = Pump.open_or_fail()?
+        Capi.revision_revert_unresolve_async(g, RevisionRevertUnresolveArgs { paths: text_array_as_texts(arr) }, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+/// Marks previously resolved files as unresolved again in the open merge or revert.
+pub fn Repository.unresolve_conflicts(repo: Repository, paths: Vec<str>) -> Vec<str> needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() {
+        fail invalid_arguments("unresolve_conflicts requires at least one path")
+    }
+    let events = if is_revert_in_progress(repo)? {
+        try {
+            run_unresolve_revert(repo, paths)?
+        } catch {
+            e => if is_wrong_merge_type(e) { run_unresolve_merge(repo, paths)? } else { fail e }
+        }
+    } else {
+        run_unresolve_merge(repo, paths)?
+    }
+    collect_conflict_action_paths(events)
+}
+
+priv fn run_restart_merge(repo: Repository, paths: Vec<str>) needs { Capi, Sys } fails { Error } {
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let pump = Pump.open_or_fail()?
+        Capi.branch_merge_restart_async(g, BranchMergeRestartArgs { paths: text_array_as_texts(arr) }, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+priv fn run_restart_revert(repo: Repository, paths: Vec<str>) needs { Capi, Sys } fails { Error } {
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let pump = Pump.open_or_fail()?
+        Capi.revision_revert_restart_async(g, RevisionRevertRestartArgs { paths: text_array_as_texts(arr) }, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+/// Re-materializes conflict markers for `paths` in the open merge or revert.
+pub fn Repository.restart_merge(repo: Repository, paths: Vec<str>) needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() {
+        fail invalid_arguments("restart_merge requires at least one path")
+    }
+    if is_revert_in_progress(repo)? {
+        try {
+            run_restart_revert(repo, paths)?
+        } catch {
+            e => if is_wrong_merge_type(e) { run_restart_merge(repo, paths)? } else { fail e }
+        }
+    } else {
+        run_restart_merge(repo, paths)?
+    }
+}
+
+priv fn run_abort_merge(repo: Repository) needs { Capi, Sys } fails { Error } {
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchMergeAbortArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.branch_merge_abort_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+priv fn run_abort_revert(repo: Repository) needs { Capi, Sys } fails { Error } {
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RevisionRevertAbortArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.revision_revert_abort_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+/// Aborts the open merge or revert, restoring pre-merge working-directory state.
+pub fn Repository.abort_merge(repo: Repository) needs { Capi, Sys } fails { Error } {
+    if is_revert_in_progress(repo)? {
+        try {
+            run_abort_revert(repo)?
+        } catch {
+            e => if is_wrong_merge_type(e) { run_abort_merge(repo)? } else { fail e }
+        }
+    } else {
+        run_abort_merge(repo)?
+    }
+}
+
+/// Adds `paths` back to the open branch merge as merged changes.
+pub fn Repository.stage_merged(repo: Repository, paths: Vec<str>) needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() {
+        fail invalid_arguments("stage_merged requires at least one path")
+    }
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let pump = Pump.open_or_fail()?
+        Capi.file_stage_merge_async(g, FileStageMergeArgs { paths: text_array_as_texts(arr) }, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}

@@ -1,0 +1,398 @@
+namespace integration
+
+priv const CONFLICT_MARKERS: str = "<<<<<<< ours\nmain\n||||||| original\nbase\n=======\nfeature\n>>>>>>> theirs\n"
+
+priv fn status_of_file(repo: lore.Repository, path: str) -> Option<lore.FileStatus> needs { lore.Capi, lore.Sys } fails { lore.Error } {
+    let st = repo.status()?
+    for f in st.files {
+        if f.path == path {
+            return .Some(f.clone())
+        }
+    }
+    .None
+}
+
+priv fn make_conflicting_branches(base: str, label: str) -> (lore.Repository, lore.Revision, lore.Revision) needs { std.sys.Fs, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError } {
+    let repo = make_repo(base, label)?
+    std.sys.write_text("${repo.path}/a.txt", "base\n")?
+    std.sys.write_text("${repo.path}/b.txt", "bee\n")?
+    let _ = repo.stage(["."])?
+    let _ = repo.commit("Base")?
+    let _ = repo.create_branch("feature")?
+    let _ = repo.switch_branch("feature")?
+    std.sys.write_text("${repo.path}/a.txt", "feature\n")?
+    std.sys.write_text("${repo.path}/c.txt", "sea\n")?
+    let _ = repo.stage(["."])?
+    let feature = repo.commit("Feature")?
+    let _ = repo.switch_branch("main")?
+    std.sys.write_text("${repo.path}/a.txt", "main\n")?
+    let _ = repo.stage(["a.txt"])?
+    let main_rev = repo.commit("Main")?
+    (repo, main_rev, feature)
+}
+
+priv fn check_branches_and_merges(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    // 1. Branch lifecycle, validation, info, archive, reset, latest list, offline remote errors.
+    let empty = make_repo(base, "repo-br-empty")?
+    let empty_br_err: Option<lore.Error> = try {
+        let _ = empty.create_branch("feature")?
+        .None
+    } catch { e => .Some(e) }
+    match empty_br_err {
+        .Some(e) => std.sys.Stdio.write_out("     note: create_branch on empty repo -> code ${e.code} (${e.kind}): ${e.message}\n")?
+        .None => fail TestFailed { name: "branch_empty", why: "create_branch on empty repo succeeded" }
+    }
+    let bad_name: Option<lore.Error> = try {
+        let _ = empty.create_branch("")?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_name is .Some(e) && e.kind == .InvalidArguments, "branch_empty_name", "expected InvalidArguments")?
+
+    let br = make_repo(base, "repo-branches")?
+    std.sys.write_text("${br.path}/a.txt", "one\n")?
+    let _ = br.stage(["a.txt"])?
+    let r1 = br.commit("One")?
+    std.sys.write_text("${br.path}/a.txt", "two\n")?
+    let _ = br.stage(["a.txt"])?
+    let r2 = br.commit("Two")?
+
+    let initial = br.branches()?
+    expect(initial.len() == 1 && initial[0].name == "main" && initial[0].is_current && initial[0].location == .Local && initial[0].latest_revision == .Some(r2.id), "branches_initial", "unexpected initial branch")?
+    expect(initial[0].creator == WHO, "branches_creator", "unexpected creator ${initial[0].creator}")?
+
+    let created = br.create_branch("feature", .Some("work"))?
+    expect(created == .Some(r2.id), "create_branch", "expected branch at r2")?
+    expect(br.status()?.branch == "feature", "create_branch", "create_branch should switch to feature")?
+
+    let dup_br: Option<lore.Error> = try {
+        let _ = br.create_branch("feature")?
+        .None
+    } catch { e => .Some(e) }
+    expect(dup_br is .Some(e) && e.kind == .BranchAlreadyExists && e.code == 57, "dup_branch", "expected BranchAlreadyExists (57)")?
+
+    std.sys.write_text("${br.path}/a.txt", "feature\n")?
+    let _ = br.stage(["a.txt"])?
+    let rf = br.commit("Feature")?
+
+    let sw_main = br.switch_branch("main")?
+    expect(sw_main == .Some(r2.id) && br.status()?.branch == "main", "switch_main", "failed to switch to main")?
+    let sw_old = br.switch_branch("main", lore.SwitchBranchOptions { revision: .Some(lore.RevisionSpecifier.number(1, "main")) })?
+    expect(sw_old == .Some(r1.id) && std.sys.Fs.read("${br.path}/a.txt")? == std.bytes.of_str("one\n"), "switch_rev", "failed to switch to main@1")?
+    let sw_feat = br.switch_branch("feature")?
+    expect(sw_feat == .Some(rf.id) && std.sys.Fs.read("${br.path}/a.txt")? == std.bytes.of_str("feature\n"), "switch_feat", "failed to switch back to feature")?
+    let missing_sw: Option<lore.Error> = try {
+        let _ = br.switch_branch("missing")?
+        .None
+    } catch { e => .Some(e) }
+    expect(missing_sw is .Some(e) && e.kind == .BranchNotFound && e.code == 87, "switch_missing", "expected BranchNotFound (87)")?
+
+    let listed = br.branches()?
+    expect(listed.len() == 2, "branches_two", "expected 2 branches")?
+    let f_info = br.branch_info(.Some("feature"))?
+    expect(f_info.name == "feature" && f_info.category == "work" && f_info.latest_revision == .Some(rf.id), "branch_info", "feature info mismatch")?
+    expect(f_info.parent_id == r1.branch_id && f_info.branch_point == .Some(r2.id) && !f_info.is_archived, "branch_info", "feature parent/branch_point mismatch")?
+    expect(br.branch_info()? == f_info, "branch_info_current", "current branch info mismatch")?
+    let m_info = br.branch_info(.Some("main"))?
+    expect(m_info.parent_id.is_none() && m_info.branch_point.is_none() && m_info.latest_revision == .Some(r2.id), "branch_info_main", "main info mismatch")?
+    let miss_info: Option<lore.Error> = try {
+        let _ = br.branch_info(.Some("missing"))?
+        .None
+    } catch { e => .Some(e) }
+    match miss_info {
+        .Some(e) => {
+            expect(e.code == 79 && e.kind == .NotFound, "branch_info_missing", "expected NotFound (79), got ${e.code} (${e.kind})")?
+        }
+        .None => fail TestFailed { name: "branch_info_missing", why: "missing branch_info succeeded" }
+    }
+
+    // Reset branch and latest list
+    let latest_before = br.branch_latest_revisions()?
+    expect(latest_before == [rf.id, r2.id], "branch_latest_before", "unexpected latest history")?
+    let reset_rev = br.reset_branch(lore.RevisionSpecifier.id(r2.id))?
+    expect(reset_rev == .Some(r2.id) && br.status()?.revision == .Some(r2.id), "reset_branch", "reset_branch did not move pointer")?
+    expect(br.branch_latest_revisions(.None, 1)? == [r2.id], "branch_latest_limit", "limit 1 mismatch")?
+    let zero_lat: Option<lore.Error> = try {
+        let _ = br.branch_latest_revisions(.None, 0)?
+        .None
+    } catch { e => .Some(e) }
+    expect(zero_lat is .Some(e) && e.kind == .InvalidArguments, "branch_latest_zero", "expected InvalidArguments for limit 0")?
+
+    // Archive protections and archiving
+    let del_cur: Option<lore.Error> = try {
+        br.archive_branch("feature")?
+        .None
+    } catch { e => .Some(e) }
+    expect(del_cur is .Some(e) && e.kind == .DeleteCurrent && e.code == 48, "archive_current", "expected DeleteCurrent (48)")?
+    let del_def: Option<lore.Error> = try {
+        br.archive_branch("main")?
+        .None
+    } catch { e => .Some(e) }
+    expect(del_def is .Some(e) && e.kind == .DeleteDefault && e.code == 49, "archive_default", "expected DeleteDefault (49)")?
+    let _ = br.switch_branch("main")?
+    br.archive_branch("feature")?
+    let after_arch = br.branches()?
+    expect(after_arch.len() == 1 && after_arch[0].name == "main", "archive_hide", "archived branch still in default list")?
+    let with_arch = br.branches(true)?
+    let found_arch = false
+    for b in with_arch {
+        if b.name == "feature" && b.is_archived { found_arch = true }
+    }
+    expect(found_arch, "archive_show", "archived branch missing when including_archived is true")?
+
+    // Offline errors for remote-only branch ops
+    let rb_err: Option<lore.Error> = try {
+        let _ = br.remote_branches()?
+        .None
+    } catch { e => .Some(e) }
+    expect(rb_err is .Some(e) && e.kind == .NoRemote && e.code == 111, "remote_branches_offline", "expected NoRemote (111)")?
+    let prot_err: Option<lore.Error> = try {
+        br.protect_branch("main")?
+        .None
+    } catch { e => .Some(e) }
+    expect(prot_err is .Some(e) && e.kind == .NoRemote && e.code == 111, "protect_offline", "expected NoRemote (111)")?
+    let unprot_err: Option<lore.Error> = try {
+        br.unprotect_branch("main")?
+        .None
+    } catch { e => .Some(e) }
+    expect(unprot_err is .Some(e) && e.kind == .NoRemote && e.code == 111, "unprotect_offline", "expected NoRemote (111)")?
+    let mi_err: Option<lore.Error> = try {
+        let _ = br.merge_into("main", "msg")?
+        .None
+    } catch { e => .Some(e) }
+    match mi_err {
+        .Some(e) => std.sys.Stdio.write_out("     note: merge_into offline -> code ${e.code} (${e.kind}): ${e.message}\n")?
+        .None => fail TestFailed { name: "merge_into_offline", why: "merge_into offline unexpectedly succeeded" }
+    }
+    pass("branch lifecycle: create, list, switch, info, reset, archive, and offline guards")?
+
+    // 2. Clean merge (auto-commit) and non-committing auto-merge
+    let cm = make_repo(base, "repo-merge-clean")?
+    std.sys.write_text("${cm.path}/a.txt", "1\n2\n3\n4\n5\n6\n")?
+    let _ = cm.stage(["."])?
+    let _ = cm.commit("Base")?
+    let _ = cm.create_branch("feature")?
+    let _ = cm.switch_branch("feature")?
+    std.sys.write_text("${cm.path}/a.txt", "1 feature\n2\n3\n4\n5\n6\n")?
+    std.sys.write_text("${cm.path}/c.txt", "sea\n")?
+    let _ = cm.stage(["."])?
+    let cm_feat = cm.commit("Feature")?
+    let _ = cm.switch_branch("main")?
+    std.sys.write_text("${cm.path}/a.txt", "1\n2\n3\n4\n5\n6 main\n")?
+    std.sys.write_text("${cm.path}/b.txt", "bee\n")?
+    let _ = cm.stage(["."])?
+    let cm_main = cm.commit("Main")?
+
+    let bdiff_auto = cm.branch_diff("feature", "main")?
+    expect(bdiff_auto.source_revision == .Some(cm_feat.id) && bdiff_auto.target_revision == .Some(cm_main.id), "branch_diff_ids", "wrong revisions")?
+    expect(bdiff_auto.conflicts.is_empty(), "branch_diff_auto", "unexpected conflict with auto_merge")?
+    let bdiff_plain = cm.branch_diff("feature", "main", lore.BranchDiffOptions { auto_merge: false })?
+    expect(bdiff_plain.conflicts.len() == 1 && bdiff_plain.conflicts[0].source.path == "a.txt", "branch_diff_plain", "expected auto-mergeable conflict without auto_merge")?
+    let bdiff_path = cm.branch_diff("feature", "main", lore.BranchDiffOptions { path: .Some("c.txt") })?
+    expect(bdiff_path.changes.len() == 1 && bdiff_path.changes[0].path == "c.txt", "branch_diff_path", "path filter failed")?
+    let bdiff_miss: Option<lore.Error> = try {
+        let _ = cm.branch_diff("missing", "main")?
+        .None
+    } catch { e => .Some(e) }
+    expect(bdiff_miss is .Some(e) && e.kind == .BranchNotFound && e.code == 87, "branch_diff_missing", "expected BranchNotFound (87)")?
+
+    let clean_res = cm.merge_branch("feature", lore.MergeOptions { message: .Some("Merge feature"), committing: false })?
+    expect(clean_res.source_revision == .Some(cm_feat.id) && clean_res.revision.is_none() && !clean_res.has_conflicts(), "merge_nocommit", "unexpected non-committing merge result")?
+    expect(std.sys.Fs.read("${cm.path}/a.txt")? == std.bytes.of_str("1 feature\n2\n3\n4\n5\n6 main\n"), "merge_automerge", "unexpected auto-merged bytes")?
+    let a_auto = status_of_file(cm, "a.txt")?
+    expect(a_auto is .Some(f) && f.merged && f.staged && !f.conflicted && f.conflict_resolution == .Some(.Merged), "merge_auto_status", "unexpected auto-merged status")?
+    let clean_commit = cm.commit("Finish merge")?
+    expect(clean_commit.parents == [cm_main.id, cm_feat.id], "merge_nocommit_parents", "wrong merge parents")?
+    let after_clean = cm.status()?
+    std.sys.Stdio.write_out("     note: status.merged_revision after committed merge is_some=${after_clean.merged_revision.is_some()}\n")?
+
+    // Also test auto-committing clean merge
+    let am = make_repo(base, "repo-merge-auto")?
+    std.sys.write_text("${am.path}/base.txt", "base\n")?
+    let _ = am.stage(["."])?
+    let _ = am.commit("Base")?
+    let _ = am.create_branch("feature")?
+    let _ = am.switch_branch("feature")?
+    std.sys.write_text("${am.path}/f.txt", "feat\n")?
+    let _ = am.stage(["."])?
+    let am_feat = am.commit("Feat")?
+    let _ = am.switch_branch("main")?
+    std.sys.write_text("${am.path}/m.txt", "main\n")?
+    let _ = am.stage(["."])?
+    let am_main = am.commit("Main")?
+    let am_res = am.merge_branch("feature", lore.MergeOptions { message: .Some("Auto merge") })?
+    expect(am_res.source_revision == .Some(am_feat.id) && !am_res.has_conflicts(), "auto_merge_res", "unexpected auto merge result")?
+    let .Some(am_rev) = am_res.revision else { fail TestFailed { name: "auto_merge_res", why: "missing committed merge revision" } }
+    expect(am_rev.parents == [am_main.id, am_feat.id] && am_rev.message() == .Some("Auto merge"), "auto_merge_rev", "wrong auto merge revision")?
+    expect(std.sys.Fs.read("${am.path}/f.txt")? == std.bytes.of_str("feat\n"), "auto_merge_tree", "missing merged file")?
+
+    // Delete-vs-modify branch_diff
+    let dm = make_repo(base, "repo-diff-dm")?
+    std.sys.write_text("${dm.path}/a.txt", "base\n")?
+    let _ = dm.stage(["."])?
+    let _ = dm.commit("Base")?
+    let _ = dm.create_branch("feature")?
+    let _ = dm.switch_branch("feature")?
+    std.sys.Fs.rename("${dm.path}/a.txt", "$base/dm-removed.txt")?
+    let _ = dm.stage(["."])?
+    let _ = dm.commit("Delete a.txt")?
+    let _ = dm.switch_branch("main")?
+    std.sys.write_text("${dm.path}/a.txt", "main\n")?
+    let _ = dm.stage(["a.txt"])?
+    let _ = dm.commit("Edit a.txt")?
+    let dm_diff = dm.branch_diff("feature", "main")?
+    expect(dm_diff.conflicts.len() == 1 && dm_diff.conflicts[0].source.action == .Delete && dm_diff.conflicts[0].target.action == .Keep, "branch_diff_dm", "expected Delete vs Keep conflict")?
+    pass("branch_diff and clean merges (auto-merge, no-commit, and auto-commit)")?
+
+    // 3. Conflicting merges: no-merge-in-progress probes, resolve Mine / Theirs / Merged, unresolve/restart, stage_merged, abort
+    let (cr_none, _, _) = make_conflicting_branches(base, "repo-merge-none")?
+    let mc_none = try {
+        let list = cr_none.merge_conflicts()?
+        "returned ${list.len()} conflicts"
+    } catch { e => "failed code=${e.code} kind=${e.kind} msg=${e.message}" }
+    std.sys.Stdio.write_out("     note: merge_conflicts() with no merge -> $mc_none\n")?
+    let res_none: Option<lore.Error> = try {
+        let _ = cr_none.resolve_conflicts(["a.txt"])?
+        .None
+    } catch { e => .Some(e) }
+    expect(res_none is .Some(e) && e.kind == .Internal, "resolve_none", "expected Internal with no merge")?
+    let ab_none: Option<lore.Error> = try {
+        cr_none.abort_merge()?
+        .None
+    } catch { e => .Some(e) }
+    expect(ab_none is .Some(e) && e.kind == .Internal, "abort_none", "expected Internal with no merge")?
+    let sm_none: Option<lore.Error> = try {
+        cr_none.stage_merged(["a.txt"])?
+        .None
+    } catch { e => .Some(e) }
+    expect(sm_none is .Some(e) && e.kind == .Internal, "stage_merged_none", "expected Internal with no merge")?
+
+    // Resolve Mine
+    let (cr_mine, main_m, feat_m) = make_conflicting_branches(base, "repo-merge-mine")?
+    let mr = cr_mine.merge_branch("feature", lore.MergeOptions { message: .Some("Merge") })?
+    expect(mr.source_revision == .Some(feat_m.id) && mr.revision.is_none() && mr.conflict_paths() == ["a.txt"], "conflict_result", "unexpected conflict result")?
+    expect(cr_mine.status()?.has_conflicts(), "conflict_status", "expected status.has_conflicts() true")?
+    let listed_c = cr_mine.merge_conflicts()?
+    expect(listed_c.len() == 1 && listed_c[0].path == "a.txt", "merge_conflicts", "merge_conflicts mismatch")?
+    expect(std.sys.Fs.read("${cr_mine.path}/a.txt")? == std.bytes.of_str(CONFLICT_MARKERS), "conflict_markers", "unexpected conflict markers")?
+    expect(std.sys.Fs.read("${cr_mine.path}/${mr.conflicts[0].base_path()}")? == std.bytes.of_str("base\n"), "sidecar_base", "wrong ~base")?
+    expect(std.sys.Fs.read("${cr_mine.path}/${mr.conflicts[0].mine_path()}")? == std.bytes.of_str("main\n"), "sidecar_mine", "wrong ~mine")?
+    expect(std.sys.Fs.read("${cr_mine.path}/${mr.conflicts[0].theirs_path()}")? == std.bytes.of_str("feature\n"), "sidecar_theirs", "wrong ~theirs")?
+    let commit_conflict: Option<lore.Error> = try {
+        let _ = cr_mine.commit("Blocked")?
+        .None
+    } catch { e => .Some(e) }
+    expect(commit_conflict is .Some(e) && e.code == 43 && e.kind == .Conflict, "commit_conflict", "expected Conflict (43)")?
+    let second_merge: Option<lore.Error> = try {
+        let _ = cr_mine.merge_branch("feature")?
+        .None
+    } catch { e => .Some(e) }
+    expect(second_merge is .Some(e) && e.kind == .Internal, "double_merge", "expected Internal for merge during merge")?
+    // Markers still present: resolve_conflicts(.Merged) must skip a.txt.
+    let skipped = cr_mine.resolve_conflicts(["a.txt"], .Merged)?
+    expect(skipped.is_empty() && cr_mine.status()?.has_conflicts(), "resolve_markers_skipped", "markers should be skipped")?
+    let resolved_m = cr_mine.resolve_conflicts(["a.txt"], .Mine)?
+    expect(resolved_m == ["a.txt"], "resolve_mine", "expected a.txt resolved")?
+    expect(std.sys.Fs.read("${cr_mine.path}/a.txt")? == std.bytes.of_str("main\n"), "resolve_mine_bytes", "wrong mine bytes")?
+    let fm = status_of_file(cr_mine, "a.txt")?
+    expect(fm is .Some(f) && !f.conflicted && f.conflict_resolution == .Some(.Mine), "resolve_mine_status", "wrong resolution status")?
+    // Unresolve & restart round trip
+    expect(cr_mine.unresolve_conflicts(["a.txt"])? == ["a.txt"], "unresolve", "expected a.txt unresolved")?
+    expect(cr_mine.status()?.has_conflicts(), "unresolve_status", "expected conflict after unresolve")?
+    cr_mine.restart_merge(["a.txt"])?
+    expect(std.sys.Fs.read("${cr_mine.path}/a.txt")? == std.bytes.of_str(CONFLICT_MARKERS), "restart_merge", "expected markers after restart")?
+    // Resolve Mine again and commit
+    let _ = cr_mine.resolve_conflicts(["a.txt"], .Mine)?
+    let committed_m = cr_mine.commit("Merge keeping mine")?
+    expect(committed_m.parents == [main_m.id, feat_m.id], "commit_mine_parents", "wrong parents")?
+    expect(!std.sys.Fs.exists("${cr_mine.path}/a.txt~mine")? && !std.sys.Fs.exists("${cr_mine.path}/a.txt~theirs")? && !std.sys.Fs.exists("${cr_mine.path}/a.txt~base")?, "sidecars_gone", "sidecars left behind")?
+
+    // Resolve Theirs
+    let (cr_theirs, main_t, feat_t) = make_conflicting_branches(base, "repo-merge-theirs")?
+    let _ = cr_theirs.merge_branch("feature")?
+    let _ = cr_theirs.resolve_conflicts(["a.txt"], .Theirs)?
+    expect(std.sys.Fs.read("${cr_theirs.path}/a.txt")? == std.bytes.of_str("feature\n"), "resolve_theirs_bytes", "wrong theirs bytes")?
+    let ft = status_of_file(cr_theirs, "a.txt")?
+    expect(ft is .Some(f) && !f.conflicted && f.conflict_resolution == .Some(.Theirs), "resolve_theirs_status", "wrong theirs status")?
+    let committed_t = cr_theirs.commit("Merge keeping theirs")?
+    expect(committed_t.parents == [main_t.id, feat_t.id], "commit_theirs_parents", "wrong parents")?
+
+    // Resolve with custom merged content + unstage/stage_merged
+    let (cr_merged, main_mg, feat_mg) = make_conflicting_branches(base, "repo-merge-merged")?
+    let _ = cr_merged.merge_branch("feature")?
+    let _ = cr_merged.unstage(["a.txt", "c.txt"])?
+    let a_un = status_of_file(cr_merged, "a.txt")?
+    expect(a_un is .Some(f) && !f.merged && !f.staged, "unstage_merge", "expected unstaged")?
+    cr_merged.stage_merged(["a.txt", "c.txt"])?
+    let a_re = status_of_file(cr_merged, "a.txt")?
+    expect(a_re is .Some(f) && f.merged && f.staged && f.conflicted, "stage_merged", "expected re-merged and conflicted")?
+    std.sys.write_text("${cr_merged.path}/a.txt", "main and feature\n")?
+    let resolved_mg = cr_merged.resolve_conflicts(["."], .Merged)?
+    expect(resolved_mg == ["a.txt"], "resolve_merged", "expected a.txt resolved")?
+    let fmg = status_of_file(cr_merged, "a.txt")?
+    expect(fmg is .Some(f) && !f.conflicted && f.conflict_resolution == .Some(.Merged), "resolve_merged_status", "wrong merged status")?
+    let committed_mg = cr_merged.commit("Merge custom content")?
+    expect(committed_mg.parents == [main_mg.id, feat_mg.id] && std.sys.Fs.read("${cr_merged.path}/a.txt")? == std.bytes.of_str("main and feature\n"), "commit_merged", "wrong custom merge")?
+
+    // Abort merge restores pre-merge state and preserves unrelated edits
+    let (cr_abort, main_ab, _) = make_conflicting_branches(base, "repo-merge-abort")?
+    std.sys.write_text("${cr_abort.path}/b.txt", "unrelated\n")?
+    let _ = cr_abort.merge_branch("feature")?
+    let _ = cr_abort.resolve_conflicts(["a.txt"], .Theirs)?
+    cr_abort.abort_merge()?
+    expect(std.sys.Fs.read("${cr_abort.path}/a.txt")? == std.bytes.of_str("main\n"), "abort_a", "a.txt not restored")?
+    expect(std.sys.Fs.read("${cr_abort.path}/b.txt")? == std.bytes.of_str("unrelated\n"), "abort_b", "unrelated edit lost")?
+    expect(!std.sys.Fs.exists("${cr_abort.path}/c.txt")? && !std.sys.Fs.exists("${cr_abort.path}/a.txt~mine")?, "abort_cleanup", "merge files not removed")?
+    let st_ab = cr_abort.status()?
+    expect(st_ab.revision == .Some(main_ab.id) && !st_ab.has_conflicts() && st_ab.files.len() == 1 && st_ab.files[0].path == "b.txt" && !st_ab.files[0].merged, "abort_status", "unexpected status after abort")?
+    pass("conflicting merges: detect, resolve (mine/theirs/merged), unresolve/restart, stage_merged, and abort")?
+
+    // 4. Revert and cherry-pick
+    let rv = make_repo(base, "repo-revert")?
+    std.sys.write_text("${rv.path}/a.txt", "one\n")?
+    let _ = rv.stage(["."])?
+    let _ = rv.commit("One")?
+    std.sys.write_text("${rv.path}/a.txt", "two\n")?
+    std.sys.write_text("${rv.path}/b.txt", "bee\n")?
+    let _ = rv.stage(["."])?
+    let rv2 = rv.commit("Two")?
+    let clean_rv = rv.revert(lore.RevisionSpecifier.id(rv2.id), lore.MergeOptions { message: .Some("Revert two") })?
+    expect(clean_rv.source_revision == .Some(rv2.id) && !clean_rv.has_conflicts(), "clean_revert", "unexpected revert result")?
+    let .Some(rv_rev) = clean_rv.revision else { fail TestFailed { name: "clean_revert", why: "missing revert commit" } }
+    expect(rv_rev.metadata.contains("reverted-from") && !std.sys.Fs.exists("${rv.path}/b.txt")?, "clean_revert_meta", "missing reverted-from or b.txt not removed")?
+
+    // Conflicted revert -> resolve + commit and abort
+    let rvc = make_repo(base, "repo-revert-conflict")?
+    for msg in ["one", "two", "three"] {
+        std.sys.write_text("${rvc.path}/a.txt", "$msg\n")?
+        if msg == "two" { std.sys.write_text("${rvc.path}/b.txt", "bee\n")? }
+        let _ = rvc.stage(["."])?
+        let _ = rvc.commit(msg)?
+    }
+    let rvc_res = rvc.revert(lore.RevisionSpecifier.number(2, "main"))?
+    expect(rvc_res.conflict_paths() == ["a.txt"] && rvc_res.revision.is_none(), "revert_conflict", "expected conflict on a.txt")?
+    rvc.abort_merge()?
+    expect(std.sys.Fs.read("${rvc.path}/a.txt")? == std.bytes.of_str("three\n") && rvc.status()?.files.is_empty(), "revert_abort", "revert abort failed")?
+    let _ = rvc.revert(lore.RevisionSpecifier.number(2, "main"))?
+    expect(rvc.resolve_conflicts(["a.txt"], .Theirs)? == ["a.txt"], "revert_resolve", "expected a.txt resolved")?
+    let _ = rvc.commit("Revert two keeping theirs")?
+    expect(std.sys.Fs.read("${rvc.path}/a.txt")? == std.bytes.of_str("one\n"), "revert_resolve_bytes", "wrong reverted bytes")?
+
+    // Cherry-pick
+    let cp = make_repo(base, "repo-cherry-pick")?
+    std.sys.write_text("${cp.path}/a.txt", "base\n")?
+    let _ = cp.stage(["."])?
+    let cp_base = cp.commit("Base")?
+    let _ = cp.create_branch("feature")?
+    let _ = cp.switch_branch("feature")?
+    std.sys.write_text("${cp.path}/c.txt", "sea\n")?
+    let _ = cp.stage(["."])?
+    let cp_feat = cp.commit("Add c")?
+    let _ = cp.switch_branch("main")?
+    let cp_res = cp.cherry_pick(lore.RevisionSpecifier.id(cp_feat.id))?
+    expect(cp_res.source_revision == .Some(cp_feat.id) && !cp_res.has_conflicts(), "cherry_pick", "unexpected cherry-pick result")?
+    let .Some(cp_rev) = cp_res.revision else { fail TestFailed { name: "cherry_pick", why: "missing cherry-pick commit" } }
+    expect(cp_rev.parents == [cp_base.id] && cp_rev.metadata.contains("cherry-picked-from") && std.sys.Fs.read("${cp.path}/c.txt")? == std.bytes.of_str("sea\n"), "cherry_pick_meta", "wrong cherry-pick commit")?
+    pass("revert (clean, conflict/abort, conflict/resolve) and cherry_pick")?
+}

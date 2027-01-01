@@ -1,0 +1,83 @@
+namespace lore
+
+test "Branch.Location.from_raw maps local and remote" {
+    assert Branch.Location.from_raw(LORE_BRANCH_LOCATION_LOCAL) == .Local
+    assert Branch.Location.from_raw(LORE_BRANCH_LOCATION_REMOTE) == .Remote
+    assert Branch.Location.from_raw(99) == .Local
+}
+
+test "decode_branch_list_entry handles local, remote, current, archived, and zero ids" {
+    let ev = blank_event(LORE_EVENT_BRANCH_LIST_ENTRY, ["feature", "work", "alice@invalid"])
+    put_u32_le(mut ev.data, 0, LORE_BRANCH_LOCATION_REMOTE)
+    fill_seq(mut ev.data, 4, 16, 1)
+    fill_seq(mut ev.data, 56, 32, 20)
+    put_u64_le(mut ev.data, 120, 1735689600500)
+    ev.data[128] = 1
+    ev.data[129] = 1
+    let .Some(b) = decode_branch_list_entry(ev) else { assert false }
+    assert b.location == .Remote
+    assert b.id == BranchId.from_bytes(ev.data[4..20])?
+    assert b.name == "feature"
+    assert b.category == "work"
+    assert b.creator == "alice@invalid"
+    assert b.latest_revision == .Some(RevisionId.from_bytes(ev.data[56..88])?)
+    assert b.created_ms == 1735689600500
+    assert b.is_current && b.is_archived
+
+    // Zero latest revision decodes as .None.
+    let no_latest = blank_event(LORE_EVENT_BRANCH_LIST_ENTRY, ["main", "", "bob"])
+    fill_seq(mut no_latest.data, 4, 16, 3)
+    let .Some(b2) = decode_branch_list_entry(no_latest) else { assert false }
+    assert b2.location == .Local && b2.latest_revision.is_none() && !b2.is_current && !b2.is_archived
+
+    // Zero branch id fails to decode.
+    let zero_id = blank_event(LORE_EVENT_BRANCH_LIST_ENTRY, ["bad", "", ""])
+    assert decode_branch_list_entry(zero_id).is_none()
+}
+
+test "decode_branch_info decodes parent and branch_point when present" {
+    let ev = blank_event(LORE_EVENT_BRANCH_INFO, ["feature", "assets", "alice"])
+    fill_seq(mut ev.data, 0, 16, 10)
+    fill_seq(mut ev.data, 48, 32, 20)
+    fill_seq(mut ev.data, 80, 32, 30)
+    fill_seq(mut ev.data, 112, 16, 40)
+    fill_seq(mut ev.data, 128, 32, 50)
+    put_u64_le(mut ev.data, 176, 123456)
+    ev.data[200] = 1
+    let .Some(info) = decode_branch_info(ev) else { assert false }
+    assert info.id == BranchId.from_bytes(ev.data[0..16])?
+    assert info.name == "feature" && info.category == "assets" && info.creator == "alice"
+    assert info.latest_revision == .Some(RevisionId.from_bytes(ev.data[48..80])?)
+    assert info.remote_revision == .Some(RevisionId.from_bytes(ev.data[80..112])?)
+    assert info.parent_id == .Some(BranchId.from_bytes(ev.data[112..128])?)
+    assert info.branch_point == .Some(RevisionId.from_bytes(ev.data[128..160])?)
+    assert info.created_ms == 123456 && info.is_archived
+
+    let root = blank_event(LORE_EVENT_BRANCH_INFO, ["main", "", "alice"])
+    fill_seq(mut root.data, 0, 16, 1)
+    let .Some(r) = decode_branch_info(root) else { assert false }
+    assert r.parent_id.is_none() && r.branch_point.is_none() && r.remote_revision.is_none() && !r.is_archived
+
+    assert decode_branch_info(blank_event(LORE_EVENT_BRANCH_INFO, ["", "", ""])).is_none()
+}
+
+test "decode branch create, switch, reset, and latest entry events" {
+    let create = blank_event(LORE_EVENT_BRANCH_CREATE, ["feature"])
+    fill_seq(mut create.data, 16, 32, 5)
+    assert decode_branch_create(create) == .Some(.Some(RevisionId.from_bytes(create.data[16..48])?))
+    let create_empty = blank_event(LORE_EVENT_BRANCH_CREATE, ["empty"])
+    assert decode_branch_create(create_empty) == .Some(.None)
+
+    let sw = blank_event(LORE_EVENT_BRANCH_SWITCH_END, ["feature"])
+    fill_seq(mut sw.data, 96, 32, 9)
+    assert decode_branch_switch_end(sw) == .Some(.Some(RevisionId.from_bytes(sw.data[96..128])?))
+
+    let reset = blank_event(LORE_EVENT_BRANCH_RESET, ["main"])
+    fill_seq(mut reset.data, 32, 32, 12)
+    assert decode_branch_reset(reset) == .Some(.Some(RevisionId.from_bytes(reset.data[32..64])?))
+
+    let latest = blank_event(LORE_EVENT_BRANCH_LATEST_LIST_ENTRY)
+    fill_seq(mut latest.data, 16, 32, 15)
+    assert decode_branch_latest_entry(latest) == .Some(RevisionId.from_bytes(latest.data[16..48])?)
+    assert decode_branch_latest_entry(blank_event(LORE_EVENT_BRANCH_LATEST_LIST_ENTRY)).is_none()
+}

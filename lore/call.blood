@@ -82,9 +82,10 @@ priv fn absolute_path(path: str) -> str needs { Sys } fails { Error } {
 
 /// Builds zero-initialized global arguments with both `repository_path` and `working_directory`
 /// pinned to `path` so relative file paths never resolve against the caller's process cwd.
-priv fn build_globals(path: str, config: Repository.Config, force_offline: bool = false) -> Globals needs { std.mem.Arena } fails { Error } {
+priv fn build_globals(path: str, config: Repository.Config, force_offline: bool = false, force_remote: bool = false) -> Globals needs { std.mem.Arena } fails { Error } {
     let repo_text = to_text(path)?
     let offline_flag: u8 = if config.offline || force_offline { 1 } else { 0 }
+    let remote_flag: u8 = if force_remote { 1 } else { 0 }
     let max_conn: u32 = match config.max_connections {
         .Some(n) => n
         .None => 0
@@ -94,6 +95,7 @@ priv fn build_globals(path: str, config: Repository.Config, force_offline: bool 
         working_directory: repo_text
         identity: to_optional_text(config.identity)?
         offline: offline_flag
+        remote: remote_flag
         max_connections: max_conn
         event_interval_ms: config.event_interval_ms
         ..Globals {}

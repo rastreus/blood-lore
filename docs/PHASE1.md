@@ -133,14 +133,14 @@ Plain calls accept omitted options. `PushOptions` selects a branch and optionall
 
 ### Verified Lore 0.16.0 behaviors (Slice 2)
 
-The test suites cover the first item. The rest come from a separate probe of the live server on the same date, and have no regression test yet.
+Every item below now has a live regression test in `tests/integration/server.blood` (`python3 test-server.py`), verified 2027-01-01 against `loreserver` 0.16.0 on macOS arm64.
 
 - **An online sync succeeds when the server is down.** Lore returns status 0 and resolves the target from local history. The first version of the binding dropped the flags that say so, which made this look like being up to date. `SyncResult.server_answered` now reports `remote_authorized` from `LORE_EVENT_REVISION_SYNC_TARGET`. The neighboring flags don't work for this: `remote_available` was 1 with the server down, and `local` was 1 on online syncs whose revisions were already held. `Status.remote_available` was false with the server down.
-- Pushing after someone else has pushed fails with `41 The branch's latest revision has moved on; sync to bring in its new revisions` (`BranchAdvanced`). Without conflicts, the sync that follows commits the merge itself: it returned the new revision with `is_merge` false, and the next push worked.
-- With `allow_fast_forward`, that push succeeds. The server makes a new revision, so `PushResult.revision` isn't the local commit, and the local repository stays on its own until the next sync.
-- A sync with conflicting edits to one file succeeds with `is_merge` and `has_conflicts` true and `revision_number` 0. Resolving it needs Slice 3b.
-- Pushing before the first commit fails with `-1 reconciling branch history: failed to find a branch point` (`Internal`). Pushing an unknown branch fails with 87 (`BranchNotFound`).
-- Cloning a repository the server doesn't have fails with 79 (`NotFound`), not 89 (`RepositoryNotFound`). Cloning into a directory that already has one fails with 58 (`RepositoryAlreadyExists`).
+- **Confirmed:** pushing after someone else has pushed fails with `41 The branch's latest revision has moved on; sync to bring in its new revisions` (`BranchAdvanced`). Without conflicts, the sync that follows commits the merge itself: it returned `revision_number: 3` with `is_merge: false`, `has_conflicts: false`, and two parents on the resulting revision, and the next push worked.
+- **Confirmed:** with `allow_fast_forward`, that push succeeds. The server makes a new revision, so `PushResult.revision` differs from the local commit, and the local repository stays on its own commit until the next sync.
+- **Confirmed:** a sync with conflicting edits to one file succeeds with `is_merge: true`, `has_conflicts: true`, `server_answered: true`, and `revision_number: 0`. Slice 3b resolves and aborts these merges directly (see [Slice 3b](#slice-3b-branches-and-merges)).
+- **Confirmed:** pushing before the first commit fails with `-1 reconciling branch history: failed to find a branch point` (`Internal`). Pushing an unknown branch fails with 87 (`BranchNotFound`).
+- **Confirmed:** cloning a repository the server doesn't have fails with 79 (`NotFound`), not 89 (`RepositoryNotFound`). Cloning into a directory that already has one fails with 58 (`RepositoryAlreadyExists`).
 
 ## Slice 3a revisions, history and diffs
 
@@ -169,6 +169,36 @@ Verified on 2027-01-01 with 0.16.0+3224. The shared native and loopback cases ar
 - A text edit returned Keep and distinct addresses. A whitespace-only edit with both whitespace flags set still returned a changed path and distinct addresses with no patch. The binary fixture returned the literal patch `Binary files differ\n`. The binding preserves Lore’s text, including the newline. Missing addresses on additions and deletions decode as `.None`.
 - The loopback clone compared main@1 to pushed and synced main@2 and returned the expected removed and inserted text. A separate repository with non-overlapping changes on two clients produced a two-parent revision on sync. Both online and offline reads resolved the parents in order. The second parent was reachable only with all-parent traversal.
 
-### Slice 3b handoff
+## Slice 3b branches and merges
 
-Use the divergence fixture in `check_assets` and the Slice 2 findings above for branch listing, creation, switching, fast-forward, conflict resolution and abort. The current merge test exercises reads after automatic sync. Explicit merge operations and branch-point filtering across named branches remain for 3b.
+The manual port follows `lore-swift`'s `Repository+Branches.swift` and `Repository+Merges.swift`. `lore/events.blood` copies strings for 17 additional branch/merge/revert/cherry-pick events; `lore/call.blood` adds `force_remote` to `build_globals`; `Status` exposes `merged_revision` (offset 120 in `LORE_EVENT_REPOSITORY_STATUS_REVISION`) and `Status.has_conflicts()`.
+
+| Area | Public API | Behavior |
+| --- | --- | --- |
+| Branches (`lore/branches.blood`) | `Branch`, `Branch.Location`, `BranchInfo`, `SwitchBranchOptions`, `ArchiveBranchOptions` | Typed local/remote branch metadata and options. |
+| | `branches(including_archived)`, `remote_branches()` | List local branches (optionally archived) or non-archived server branches (`force_remote: true`). |
+| | `create_branch(name, category)`, `switch_branch(name, options)`, `branch_info(name)` | Create switches to the new branch; `branch_info` reads parent branch and branch point. |
+| | `archive_branch(name, options)`, `protect_branch(name)`, `unprotect_branch(name)` | Lore archives branches instead of hard-deleting them (`DeleteCurrent` 48, `DeleteDefault` 49). Protect/unprotect require a server (`NoRemote` 111 offline). |
+| | `reset_branch(revision, branch)`, `branch_latest_revisions(branch, limit)` | Move a branch's local latest pointer and list prior latest pointers newest first (limit >= 1). |
+| Merges (`lore/merges.blood`) | `MergeConflict`, `MergeOptions`, `MergeResult`, `BranchDiffOptions`, `BranchDiffChange`, `BranchDiffConflict`, `BranchDiff` | Conflicts are returned as typed data (`base_path`/`mine_path`/`theirs_path` helpers for `~base`/`~mine`/`~theirs` sidecars). |
+| | `branch_diff(source, target, options)` | Predict changes (including `auto_merged`) and conflicts between two branches (`auto_merge` defaults to `true`). |
+| | `merge_branch(name, options)`, `merge_into(target, message, ignore_links)` | Local merge (auto-commits when clean and `committing: true`) and server-side merge into target branch. |
+| | `merge_conflicts()`, `resolve_conflicts(paths, side)`, `unresolve_conflicts(paths)`, `restart_merge(paths)`, `stage_merged(paths)`, `abort_merge()` | Inspect, resolve (`.Merged`, `.Mine`, `.Theirs`), re-open, restart, re-stage, or abort an open merge or revert. |
+| | `revert(spec, options)`, `cherry_pick(spec, options)` | Revert or cherry-pick a revision using the same `MergeResult` shape; `resolve_conflicts`/`abort_merge` dispatch to revert C APIs when `status.merged_revision` is `.None` (with `"Invalid merge type"` fallback to merge). |
+
+### Verified Lore 0.16.0 behaviors (Slice 3b)
+
+Verified on 2027-01-01 with Lore 0.16.0+3224 offline (`tests/integration/branches.blood`) and against `loreserver` 0.16.0 (`tests/integration/server.blood`):
+
+- **`create_branch` on an empty repository** fails with `code -1 (Internal): Unable to create a branch without a previous revision, commit something first`. Duplicate branch fails with `57 (BranchAlreadyExists)`. Missing branch fails with `87 (BranchNotFound)` on `switch_branch`/`branch_diff` and `79 (NotFound)` on `branch_info`.
+- **Archive protections**: archiving the active branch fails with `48 (DeleteCurrent)`; archiving the default branch fails with `49 (DeleteDefault)`. Unmerged remote branch (`temp-arch`) disappears from `remote_branches()` after `archive_branch`. **Quirk:** a branch (`feature`) that was previously passed to `merge_into("main", ...)` remained in `remote_branches()` (both on `bob` and a fresh clone) with `is_archived: false`, even though `LORE_EVENT_BRANCH_ARCHIVE` reported `local=1, remote=1` and `alice.branches()` hid it.
+- **`Status.merged_revision` stays populated after a committed merge** (`is_some=true`). `assemble_merge_result` therefore only clears `source_revision` (for linked-repo stops) when `revision.is_none()`.
+- **`merge_conflicts()` with no merge in progress** succeeds and returns 0 entries rather than failing. `resolve_conflicts`, `abort_merge`, and `stage_merged` with no merge fail with `-1 (Internal)`.
+- **Conflict markers block `.Merged` resolution**: `resolve_conflicts(["a.txt"], .Merged)` skips a file that still contains conflict markers and returns `[]`.
+- **Sync-staged merge `.Mine`/`.Theirs` inversion persists in Lore 0.16.0**: on a two-writer conflict staged by `sync()`, the sidecar files were `~mine='bob'` (local) and `~theirs='alice'` (server), while `resolve_conflicts(["shared.txt"], .Mine)` wrote `'alice'` and `.Theirs` wrote `'bob'`. Resolving by writing custom content and calling `resolve_conflicts(..., .Merged)` works as expected and produces the exact merged tree bytes on both writers after `commit`, `push`, and `sync`. `abort_merge()` cleanly restores Bob's pre-merge commit and file bytes.
+- **Offline `merge_into("main", ...)` while on `main`** returned `code -1 (Internal): Cannot merge a branch with itself`. Online `protect_branch` caused pushes to fail with `NotAuthorized` (code 17).
+- **`FILE_STAGE_FILE` text index**: resolving with `.Mine` or `.Theirs` emits `LORE_EVENT_FILE_STAGE_FILE` where text index `0` is `from_path` and index `1` is `path`; `collect_conflict_action_paths` reads index `1`.
+
+### Slice 4 handoff
+
+Metadata and dependencies: writing/clearing typed metadata on revisions, files, and branches (and reading branch/file metadata), plus file dependency add/remove/list. Reading `Revision.metadata` already works. Note that Lore 0.16.0 treats branch metadata writes as server-side operations (`NoRemote` offline).

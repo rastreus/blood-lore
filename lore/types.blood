@@ -132,6 +132,7 @@ pub struct Status {
     pub branch_id: Option<BranchId>
     pub revision: Option<RevisionId>
     pub revision_number: u64
+    pub merged_revision: Option<RevisionId>
     pub remote_revision: Option<RevisionId>
     pub local_ahead: bool
     pub remote_ahead: bool
@@ -148,6 +149,7 @@ pub fn Status.empty() -> Status {
         branch_id: .None
         revision: .None
         revision_number: 0
+        merged_revision: .None
         remote_revision: .None
         local_ahead: false
         remote_ahead: false
@@ -156,6 +158,13 @@ pub fn Status.empty() -> Status {
         tree_files: 0
         files: []
     }
+}
+
+pub fn Status.has_conflicts(status: Status) -> bool {
+    for f in status.files {
+        if f.conflicted { return true }
+    }
+    false
 }
 
 /// A revision on a branch with its metadata.

@@ -60,7 +60,301 @@ priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lo
     expect(unchanged == synced, "sync", "no-op lost target")?
     check_revisions(copy, first, second, "note.txt", "first", "second revision")?
     check_assets(base, remote)?
+    check_remote_findings(base, remote)?
+    check_two_writer_conflict(base, remote)?
+    check_remote_branches(base, remote)?
     pass("sync main@2 ${second.id}, clean tree and file bytes match (${updates.len()} progress)")?
+}
+
+/// Regression tests for Slice 2 / job 769 Lore 0.16.0 findings against a live server.
+priv fn check_remote_findings(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let config = lore.Repository.Config { identity: .Some(WHO), offline: false }
+
+    // 1. Cloning a repository the server does not have fails with 79 (NotFound), not 89.
+    let missing_clone: Option<lore.Error> = try {
+        let _ = lore.Repository.clone_from("$remote/does-not-exist", "$base/missing-clone", lore.Repository.CloneOptions { config: config.clone() })?
+        .None
+    } catch { e => .Some(e) }
+    match missing_clone {
+        .Some(e) => expect(e.code == 79 && e.kind == .NotFound, "clone_missing", "expected NotFound (79), got ${e.code} (${e.kind}): ${e.message}")?
+        .None => fail TestFailed { name: "clone_missing", why: "cloning missing repo succeeded" }
+    }
+
+    // 2. Cloning into an existing repository directory fails with 58 (RepositoryAlreadyExists).
+    let exists_clone: Option<lore.Error> = try {
+        let _ = lore.Repository.clone_from("$remote/blood-round-trip", "$base/copy", lore.Repository.CloneOptions { config: config.clone() })?
+        .None
+    } catch { e => .Some(e) }
+    match exists_clone {
+        .Some(e) => expect(e.code == 58 && e.kind == .RepositoryAlreadyExists, "clone_exists", "expected RepositoryAlreadyExists (58), got ${e.code} (${e.kind}): ${e.message}")?
+        .None => fail TestFailed { name: "clone_exists", why: "cloning into existing repo succeeded" }
+    }
+
+    // 3. Pushing before the first commit fails with -1 (Internal); unknown branch fails with 87 (BranchNotFound).
+    let empty_url = "$remote/findings-empty"
+    std.sys.Fs.make_dir_all("$base/findings-empty")?
+    let empty_online = lore.Repository.create("$base/findings-empty", lore.Repository.CreateOptions {
+        name: empty_url
+        config: config.clone()
+    })?
+    let empty_push: Option<lore.Error> = try {
+        let _ = empty_online.push()?
+        .None
+    } catch { e => .Some(e) }
+    match empty_push {
+        .Some(e) => {
+            expect(e.code == -1 && e.kind == .Internal, "push_empty", "expected Internal (-1), got ${e.code} (${e.kind}): ${e.message}")?
+            std.sys.Stdio.write_out("     note: push before first commit -> code ${e.code} (${e.kind}): ${e.message}\n")?
+        }
+        .None => fail TestFailed { name: "push_empty", why: "push before first commit succeeded" }
+    }
+    let bad_branch_push: Option<lore.Error> = try {
+        let _ = empty_online.push(lore.PushOptions { branch: .Some("no-such-branch") })?
+        .None
+    } catch { e => .Some(e) }
+    match bad_branch_push {
+        .Some(e) => expect(e.code == 87 && e.kind == .BranchNotFound, "push_bad_branch", "expected BranchNotFound (87), got ${e.code} (${e.kind}): ${e.message}")?
+        .None => fail TestFailed { name: "push_bad_branch", why: "push unknown branch succeeded" }
+    }
+
+    // 4. Non-conflicting divergence: push fails with 41 (BranchAdvanced); sync commits the merge; next push works.
+    let div_url = "$remote/findings-diverge"
+    std.sys.Fs.make_dir_all("$base/div-w1")?
+    let w1 = lore.Repository.create("$base/div-w1", lore.Repository.CreateOptions {
+        name: div_url.clone()
+        config: config.clone()
+    })?
+    std.sys.write_text("${w1.path}/base.txt", "base\n")?
+    let _ = w1.stage(["base.txt"])?
+    let _ = w1.commit("Base")?
+    let _ = w1.push()?
+    let w2 = lore.Repository.clone_from(div_url, "$base/div-w2", lore.Repository.CloneOptions { config: config.clone() })?
+
+    std.sys.write_text("${w1.path}/f1.txt", "from w1\n")?
+    let _ = w1.stage(["f1.txt"])?
+    let c_w1 = w1.commit("W1 adds f1")?
+    let _ = w1.push()?
+
+    std.sys.write_text("${w2.path}/f2.txt", "from w2\n")?
+    let _ = w2.stage(["f2.txt"])?
+    let c_w2 = w2.commit("W2 adds f2")?
+
+    let adv_err: Option<lore.Error> = try {
+        let _ = w2.push()?
+        .None
+    } catch { e => .Some(e) }
+    match adv_err {
+        .Some(e) => expect(e.code == 41 && e.kind == .BranchAdvanced, "push_advanced", "expected BranchAdvanced (41), got ${e.code} (${e.kind}): ${e.message}")?
+        .None => fail TestFailed { name: "push_advanced", why: "push after remote advanced succeeded without allow_fast_forward" }
+    }
+
+    let auto_sync = w2.sync()?
+    expect(auto_sync.server_answered && !auto_sync.has_conflicts, "div_sync", "expected clean answered sync")?
+    std.sys.Stdio.write_out("     note: non-conflicting divergence sync -> is_merge=${auto_sync.is_merge} has_conflicts=${auto_sync.has_conflicts} rev_num=${auto_sync.revision_number}\n")?
+    let merge_rev = w2.revision()?
+    expect(merge_rev.parents.len() == 2 && merge_rev.parents.contains(c_w1.id) && merge_rev.parents.contains(c_w2.id), "div_merge_parents", "expected 2-parent auto-committed merge")?
+    expect(std.sys.Fs.read("${w2.path}/f1.txt")? == std.bytes.of_str("from w1\n") && std.sys.Fs.read("${w2.path}/f2.txt")? == std.bytes.of_str("from w2\n"), "div_merge_bytes", "missing merged files")?
+    let after_push = w2.push()?
+    expect(after_push.revision == .Some(merge_rev.id), "div_push_after_sync", "push after sync did not send merge commit")?
+
+    // 5. Fast-forward push creates a new server revision differing from the local commit until sync.
+    let _ = w1.sync()?
+    std.sys.write_text("${w1.path}/f3.txt", "from w1 ff\n")?
+    let _ = w1.stage(["f3.txt"])?
+    let _ = w1.commit("W1 adds f3")?
+    let _ = w1.push()?
+
+    std.sys.write_text("${w2.path}/f4.txt", "from w2 ff\n")?
+    let _ = w2.stage(["f4.txt"])?
+    let local_ff = w2.commit("W2 adds f4")?
+    let ff_push = w2.push(lore.PushOptions { allow_fast_forward: true })?
+    let .Some(server_ff_id) = ff_push.revision else { fail TestFailed { name: "ff_push", why: "missing server revision from fast-forward push" } }
+    expect(server_ff_id != local_ff.id, "ff_push_id", "expected server fast-forward revision to differ from local commit")?
+    expect(w2.status()?.revision == .Some(local_ff.id), "ff_local_unchanged", "local repo unexpectedly moved before sync")?
+    let ff_sync = w2.sync()?
+    expect(ff_sync.server_answered && ff_sync.revision == .Some(server_ff_id), "ff_sync", "sync did not update local repo to server fast-forward revision")?
+    expect(std.sys.Fs.read("${w2.path}/f3.txt")? == std.bytes.of_str("from w1 ff\n") && std.sys.Fs.read("${w2.path}/f4.txt")? == std.bytes.of_str("from w2 ff\n"), "ff_bytes", "wrong files after fast-forward sync")?
+    pass("769 findings: clone 79/58, push -1/87/41, non-conflicting sync merge, and fast-forward push")?
+}
+
+/// Two-writer conflicting merge scenario: clone twice, diverge, push both, sync into merge,
+/// resolve conflict via the Slice 3b API, push, and verify merged tree bytes on both writers.
+priv fn check_two_writer_conflict(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let url = "$remote/two-writer-conflict"
+    let cfg_alice = lore.Repository.Config { identity: .Some("alice@blood-lore.invalid"), offline: false }
+    let cfg_bob = lore.Repository.Config { identity: .Some("bob@blood-lore.invalid"), offline: false }
+    std.sys.Fs.make_dir_all("$base/tw-origin")?
+    let origin = lore.Repository.create("$base/tw-origin", lore.Repository.CreateOptions {
+        name: url.clone()
+        config: cfg_alice.clone()
+    })?
+    std.sys.write_text("${origin.path}/shared.txt", "base\n")?
+    let _ = origin.stage(["shared.txt"])?
+    let _ = origin.commit("Base")?
+    let _ = origin.push()?
+
+    let alice = lore.Repository.clone_from(url, "$base/tw-alice", lore.Repository.CloneOptions { config: cfg_alice })?
+    let bob = lore.Repository.clone_from(url, "$base/tw-bob", lore.Repository.CloneOptions { config: cfg_bob })?
+
+    std.sys.write_text("${alice.path}/shared.txt", "alice\n")?
+    let _ = alice.stage(["shared.txt"])?
+    let alice_rev = alice.commit("Alice edits shared.txt")?
+    let alice_push = alice.push()?
+    expect(alice_push.revision == .Some(alice_rev.id), "tw_alice_push", "alice push failed")?
+
+    std.sys.write_text("${bob.path}/shared.txt", "bob\n")?
+    let _ = bob.stage(["shared.txt"])?
+    let bob_rev = bob.commit("Bob edits shared.txt")?
+    let bob_blocked: Option<lore.Error> = try {
+        let _ = bob.push()?
+        .None
+    } catch { e => .Some(e) }
+    expect(bob_blocked is .Some(e) && e.code == 41 && e.kind == .BranchAdvanced, "tw_bob_push", "expected BranchAdvanced (41) for bob")?
+
+    let conflict_sync = bob.sync()?
+    expect(conflict_sync.server_answered && conflict_sync.is_merge && conflict_sync.has_conflicts && conflict_sync.revision_number == 0, "tw_sync_conflict", "expected answered conflicted merge with rev_number 0 (got is_merge=${conflict_sync.is_merge} has_conflicts=${conflict_sync.has_conflicts} rev_num=${conflict_sync.revision_number})")?
+
+    let bob_conflicts = bob.merge_conflicts()?
+    expect(bob_conflicts.len() == 1 && bob_conflicts[0].path == "shared.txt", "tw_conflict_list", "expected shared.txt in merge_conflicts")?
+    expect(bob.status()?.has_conflicts(), "tw_status_conflicts", "expected status.has_conflicts() true")?
+    let side_mine_file = std.sys.Fs.read("${bob.path}/${bob_conflicts[0].mine_path()}")?
+    let side_theirs_file = std.sys.Fs.read("${bob.path}/${bob_conflicts[0].theirs_path()}")?
+    let blocked_commit: Option<lore.Error> = try {
+        let _ = bob.commit("Blocked merge")?
+        .None
+    } catch { e => .Some(e) }
+    expect(blocked_commit is .Some(e) && e.code == 43 && e.kind == .Conflict, "tw_commit_blocked", "expected Conflict (43)")?
+
+    // Probe .Mine and .Theirs semantics on a sync-staged merge in Lore 0.16.0.
+    let _ = bob.resolve_conflicts(["shared.txt"], .Mine)?
+    let mine_bytes = std.sys.Fs.read("${bob.path}/shared.txt")?
+    bob.restart_merge(["shared.txt"])?
+    let _ = bob.resolve_conflicts(["shared.txt"], .Theirs)?
+    let theirs_bytes = std.sys.Fs.read("${bob.path}/shared.txt")?
+    bob.restart_merge(["shared.txt"])?
+    let side_mine_text = std.text.from_utf8_lossy(side_mine_file).trim()
+    let side_theirs_text = std.text.from_utf8_lossy(side_theirs_file).trim()
+    let res_mine_text = std.text.from_utf8_lossy(mine_bytes).trim()
+    let res_theirs_text = std.text.from_utf8_lossy(theirs_bytes).trim()
+    std.sys.Stdio.write_out("     note: sync merge sides -> ~mine='$side_mine_text' ~theirs='$side_theirs_text' | .Mine->'$res_mine_text' .Theirs->'$res_theirs_text'\n")?
+
+    // Resolve by supplying merged content and committing.
+    std.sys.write_text("${bob.path}/shared.txt", "alice + bob\n")?
+    let resolved = bob.resolve_conflicts(["shared.txt"], .Merged)?
+    expect(resolved == ["shared.txt"], "tw_resolve_merged", "expected shared.txt resolved")?
+    expect(bob.merge_conflicts().is_empty(), "tw_conflicts_cleared", "expected merge_conflicts empty after resolve")?
+    let merge = bob.commit("Resolve shared.txt")?
+    expect(merge.parents.len() == 2 && merge.parents.contains(alice_rev.id) && merge.parents.contains(bob_rev.id), "tw_merge_parents", "wrong merge parents")?
+    let bob_push = bob.push()?
+    expect(bob_push.revision == .Some(merge.id), "tw_bob_push_merge", "bob push of resolved merge failed")?
+
+    let alice_sync = alice.sync()?
+    expect(alice_sync.server_answered && alice.revision()?.id == merge.id, "tw_alice_sync", "alice did not receive merge commit")?
+    expect(std.sys.Fs.read("${alice.path}/shared.txt")? == std.bytes.of_str("alice + bob\n"), "tw_alice_bytes", "wrong merged tree bytes on alice")?
+    expect(std.sys.Fs.read("${bob.path}/shared.txt")? == std.bytes.of_str("alice + bob\n"), "tw_bob_bytes", "wrong merged tree bytes on bob")?
+
+    // Second conflict: verify abort_merge restores Bob's pre-merge working directory.
+    std.sys.write_text("${alice.path}/shared.txt", "alice v2\n")?
+    let _ = alice.stage(["shared.txt"])?
+    let _ = alice.commit("Alice v2")?
+    let _ = alice.push()?
+    std.sys.write_text("${bob.path}/shared.txt", "bob v2\n")?
+    let _ = bob.stage(["shared.txt"])?
+    let bob_v2 = bob.commit("Bob v2")?
+    let abort_sync = bob.sync()?
+    expect(abort_sync.has_conflicts, "tw_abort_conflict", "expected conflict on second divergence")?
+    bob.abort_merge()?
+    expect(bob.status()?.revision == .Some(bob_v2.id) && !bob.status()?.has_conflicts(), "tw_abort_status", "abort did not restore bob revision")?
+    expect(std.sys.Fs.read("${bob.path}/shared.txt")? == std.bytes.of_str("bob v2\n"), "tw_abort_bytes", "abort did not restore bob's pre-merge bytes")?
+    pass("two-writer conflict: diverge, sync merge, resolve, push, verify bytes, and abort")?
+}
+
+/// Server-backed branch listing, switching, protection, merge_into, and archiving.
+priv fn check_remote_branches(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let url = "$remote/remote-branches"
+    let cfg = lore.Repository.Config { identity: .Some(WHO), offline: false }
+    std.sys.Fs.make_dir_all("$base/rb-alice")?
+    let alice = lore.Repository.create("$base/rb-alice", lore.Repository.CreateOptions {
+        name: url.clone()
+        config: cfg.clone()
+    })?
+    std.sys.write_text("${alice.path}/a.txt", "base\n")?
+    let _ = alice.stage(["a.txt"])?
+    let _ = alice.commit("Base")?
+    let _ = alice.push()?
+    let bob = lore.Repository.clone_from(url, "$base/rb-bob", lore.Repository.CloneOptions { config: cfg.clone() })?
+
+    let _ = alice.create_branch("feature")?
+    std.sys.write_text("${alice.path}/a.txt", "feature\n")?
+    let _ = alice.stage(["a.txt"])?
+    let feat_rev = alice.commit("Feature")?
+    let _ = alice.push()?
+
+    let rb = bob.remote_branches()?
+    let has_main = false
+    let has_feat = false
+    for b in rb {
+        expect(b.location == .Remote, "rb_location", "expected Remote location")?
+        if b.name == "main" { has_main = true }
+        if b.name == "feature" { has_feat = true }
+    }
+    expect(has_main && has_feat && bob.branches()?.len() == 1, "rb_list", "remote_branches mismatch")?
+    let _ = bob.switch_branch("feature")?
+    expect(std.sys.Fs.read("${bob.path}/a.txt")? == std.bytes.of_str("feature\n"), "rb_switch", "wrong bytes after switching to remote branch")?
+    let _ = bob.switch_branch("main")?
+
+    // Protect and unprotect main
+    alice.protect_branch("main")?
+    std.sys.write_text("${bob.path}/p.txt", "protected\n")?
+    let _ = bob.stage(["p.txt"])?
+    let _ = bob.commit("Try push protected")?
+    let prot_push: Option<lore.Error> = try {
+        let _ = bob.push()?
+        .None
+    } catch { e => .Some(e) }
+    expect(prot_push is .Some(e) && e.kind == .NotAuthorized, "rb_protect", "expected NotAuthorized on protected branch")?
+    alice.unprotect_branch("main")?
+    let _ = bob.reset_branch(lore.RevisionSpecifier.number(1, "main"))?
+    let _ = bob.sync()?
+
+    // merge_into merges feature into main directly on the server
+    let main_before = alice.revision(lore.RevisionSpecifier.latest("main"))?
+    let merged = alice.merge_into("main", "Merge feature into main")?
+    expect(merged.parents == [main_before.id, feat_rev.id], "rb_merge_into", "wrong merge_into parents")?
+    let _ = bob.sync()?
+    expect(bob.revision()?.id == merged.id && std.sys.Fs.read("${bob.path}/a.txt")? == std.bytes.of_str("feature\n"), "rb_merge_into_sync", "bob did not sync merge_into")?
+
+    // Archive branches on server: unmerged branch leaves remote listing;
+    // record verified Lore 0.16.0 behavior for a branch previously used in merge_into.
+    let _ = alice.switch_branch("main")?
+    alice.archive_branch("feature")?
+    let _ = alice.create_branch("temp-arch")?
+    std.sys.write_text("${alice.path}/tmp.txt", "temp\n")?
+    let _ = alice.stage(["tmp.txt"])?
+    let _ = alice.commit("Temp")?
+    let _ = alice.push()?
+    let _ = alice.switch_branch("main")?
+    alice.archive_branch("temp-arch")?
+    let fresh = lore.Repository.clone_from(url, "$base/rb-fresh", lore.Repository.CloneOptions { config: cfg })?
+    let rb_fresh = fresh.remote_branches()?
+    let has_main_f = false
+    let has_temp_f = false
+    let has_feat_f = false
+    for b in rb_fresh {
+        if b.name == "main" { has_main_f = true }
+        if b.name == "temp-arch" { has_temp_f = true }
+        if b.name == "feature" { has_feat_f = true }
+    }
+    expect(has_main_f && !has_temp_f, "rb_archive_temp", "unmerged archived branch temp-arch still in remote_branches")?
+    expect(alice.branches()?.len() == 1 && alice.branches()?[0].name == "main", "rb_archive_local", "archived branches still in alice local branches")?
+    std.sys.Stdio.write_out("     note: archive after merge_into -> temp-arch removed from remote_branches, feature still listed=$has_feat_f\n")?
+    pass("remote branches: list, switch, protect/unprotect, merge_into, and archive")?
 }
 
 /// Runs after `round_trip` has passed and its server has stopped, on the repositories it left.

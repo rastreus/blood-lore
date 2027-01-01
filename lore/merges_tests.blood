@@ -1,0 +1,125 @@
+namespace lore
+
+test "Status decodes merged_revision and reports has_conflicts" {
+    let status = Status.empty()
+    let ev = blank_event(LORE_EVENT_REPOSITORY_STATUS_REVISION, ["main"])
+    fill_seq(mut ev.data, 0, 16, 1)
+    fill_seq(mut ev.data, 120, 32, 77)
+    decode_status_revision(ev, mut status)
+    assert status.merged_revision == .Some(RevisionId.from_bytes(ev.data[120..152])?)
+    assert !status.has_conflicts()
+
+    status.files.push(FileStatus {
+        path: "a.txt"
+        previous_path: .None
+        size: 10
+        action: .Keep
+        kind: .Some(.File)
+        staged: true
+        dirty: false
+        merged: true
+        conflicted: true
+        conflict_resolution: .None
+    })
+    assert status.has_conflicts()
+}
+
+test "MergeConflict sidecar paths and MergeResult helpers" {
+    let c = MergeConflict { path: "art/hero.png", action: .Keep, kind: .Some(.File), resolution: .None }
+    assert c.base_path() == "art/hero.png~base"
+    assert c.mine_path() == "art/hero.png~mine"
+    assert c.theirs_path() == "art/hero.png~theirs"
+
+    let r = MergeResult { source_revision: .None, revision: .None, conflicts: [c] }
+    assert r.has_conflicts()
+    assert r.conflict_paths() == ["art/hero.png"]
+}
+
+test "assemble_branch_diff decodes begin, changes, and conflicts" {
+    let begin = blank_event(LORE_EVENT_BRANCH_DIFF_BEGIN, ["feature", "main"])
+    fill_seq(mut begin.data, 32, 32, 1)
+    fill_seq(mut begin.data, 96, 32, 2)
+    fill_seq(mut begin.data, 128, 32, 3)
+
+    let change = blank_event(LORE_EVENT_BRANCH_DIFF_CHANGE, ["new.txt", "old.txt"])
+    put_u32_le(mut change.data, 0, LORE_FILE_ACTION_MOVE)
+    change.data[24] = 1
+
+    let conflict = blank_event(LORE_EVENT_BRANCH_DIFF_CONFLICT, ["a.txt", "", "a.txt", ""])
+    put_u32_le(mut conflict.data, 0, LORE_FILE_ACTION_DELETE)
+    put_u32_le(mut conflict.data, 48, LORE_FILE_ACTION_KEEP)
+
+    let diff = assemble_branch_diff([begin.clone(), change, conflict])
+    assert diff.source_revision == .Some(RevisionId.from_bytes(begin.data[32..64])?)
+    assert diff.target_revision == .Some(RevisionId.from_bytes(begin.data[96..128])?)
+    assert diff.base_revision == .Some(RevisionId.from_bytes(begin.data[128..160])?)
+    assert diff.changes.len() == 1
+    assert diff.changes[0].path == "new.txt"
+    assert diff.changes[0].previous_path == .Some("old.txt")
+    assert diff.changes[0].action == .Move && diff.changes[0].auto_merged
+    assert diff.conflicts.len() == 1
+    assert diff.conflicts[0].source.action == .Delete
+    assert diff.conflicts[0].target.action == .Keep
+}
+
+test "assemble_merge_result handles auto-commit, conflicts, and linked-repo stop" {
+    let repo_id = RepositoryId.from_bytes([1; 16])?
+    let begin = blank_event(LORE_EVENT_BRANCH_MERGE_START_BEGIN)
+    fill_seq(mut begin.data, 16, 32, 10)
+    let src_id = RevisionId.from_bytes(begin.data[16..48])?
+
+    let commit_ev = blank_event(LORE_EVENT_REVISION_COMMIT_REVISION)
+    for i in 0..16 { commit_ev.data[i] = 1 }
+    fill_seq(mut commit_ev.data, 32, 32, 20)
+    put_u64_le(mut commit_ev.data, 64, 3)
+
+    // Auto-committed merge preserves source_revision even when status.merged_revision is None.
+    let committed = assemble_merge_result([begin.clone(), commit_ev], repo_id, Status.empty(), true)?
+    assert committed.source_revision == .Some(src_id)
+    assert committed.revision is .Some(r) && r.number == 3
+    assert !committed.has_conflicts()
+
+    // Conflicted merge deduplicates and enriches from unresolved status files.
+    let cf1 = blank_event(LORE_EVENT_BRANCH_MERGE_CONFLICT_FILE, ["a.txt"])
+    let cf2 = blank_event(LORE_EVENT_BRANCH_MERGE_CONFLICT_FILE, ["a.txt"])
+    let cf_resolved = blank_event(LORE_EVENT_BRANCH_MERGE_CONFLICT_FILE, ["done.txt"])
+    let st = Status.empty()
+    st.merged_revision = .Some(src_id)
+    st.files.push(FileStatus {
+        path: "a.txt", previous_path: .None, size: 5, action: .Keep, kind: .Some(.File),
+        staged: true, dirty: false, merged: true, conflicted: true, conflict_resolution: .None,
+    })
+    st.files.push(FileStatus {
+        path: "done.txt", previous_path: .None, size: 5, action: .Keep, kind: .Some(.File),
+        staged: true, dirty: false, merged: true, conflicted: false, conflict_resolution: .Some(.Mine),
+    })
+    let conflicted = assemble_merge_result([begin.clone(), cf1, cf2, cf_resolved], repo_id, st, true)?
+    assert conflicted.source_revision == .Some(src_id)
+    assert conflicted.revision.is_none()
+    assert conflicted.conflicts.len() == 1
+    assert conflicted.conflicts[0].path == "a.txt"
+    assert conflicted.conflicts[0].kind == .Some(.File)
+
+    // Uncommitted branch merge whose merged_revision doesn't match clears source_revision.
+    let stopped = assemble_merge_result([begin], repo_id, Status.empty(), true)?
+    assert stopped.source_revision.is_none()
+    assert stopped.revision.is_none()
+
+    // Revert begin event works with is_branch_merge = false.
+    let rbegin = blank_event(LORE_EVENT_REVERT_START_BEGIN)
+    fill_seq(mut rbegin.data, 16, 32, 30)
+    let rsrc = RevisionId.from_bytes(rbegin.data[16..48])?
+    let reverted = assemble_merge_result([rbegin], repo_id, Status.empty(), false)?
+    assert reverted.source_revision == .Some(rsrc)
+}
+
+test "collect_conflict_action_paths reads path index 1 for FILE_STAGE_FILE and deduplicates" {
+    let e1 = blank_event(LORE_EVENT_BRANCH_MERGE_RESOLVE_FILE, ["a.txt"])
+    let e2 = blank_event(LORE_EVENT_BRANCH_MERGE_UNRESOLVE_FILE, ["b.txt"])
+    let e3 = blank_event(LORE_EVENT_REVERT_RESOLVE_FILE, ["a.txt"])
+    let e4 = blank_event(LORE_EVENT_REVERT_UNRESOLVE_FILE, ["c.txt"])
+    // FILE_STAGE_FILE has from_path at text index 0 and path at text index 1.
+    let e5 = blank_event(LORE_EVENT_FILE_STAGE_FILE, ["old.txt", "d.txt"])
+    let paths = collect_conflict_action_paths([e1, e2, e3, e4, e5])
+    assert paths == ["a.txt", "b.txt", "c.txt", "d.txt"]
+}

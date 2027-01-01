@@ -78,6 +78,7 @@ priv fn decode_status_revision(event: Event, mut status: Status) {
     status.branch = event_text(event, 0)
     status.revision = revision_id_from_slice(event.data[48..80])
     status.revision_number = std.bytes.load_u64_le(event.data, 80)
+    status.merged_revision = revision_id_from_slice(event.data[120..152])
     status.remote_revision = revision_id_from_slice(event.data[224..256])
     status.local_ahead = event.data[264] != 0
     status.remote_ahead = event.data[265] != 0

@@ -23,12 +23,12 @@ Blood 0.0.30 bindings for Lore 0.16.0. Read [docs/SPIKE.md](docs/SPIKE.md) and [
 
 - `lore/` — the published package:
   - Generated (do not edit): `capi.blood` (356 functions, 424 constants), `capi_tests.blood` (524 struct layout checks).
-  - Hand-written: `package.blood`, `library.blood`, `error.blood`, `events.blood`, `text.blood`, `call.blood`, `ids.blood`, `types.blood`, `decode.blood`, `repository.blood`, `remote.blood`, `revisions.blood`, `diff.blood`.
-  - Unit tests (VM): `*_tests.blood` (`capi_tests.blood`, `spike_layout_tests.blood`, `error_tests.blood`, `ids_tests.blood`, `decode_tests.blood`, `remote_tests.blood`).
+  - Hand-written: `package.blood`, `library.blood`, `error.blood`, `events.blood`, `text.blood`, `call.blood`, `ids.blood`, `types.blood`, `decode.blood`, `repository.blood`, `remote.blood`, `revisions.blood`, `diff.blood`, `branches.blood`, `merges.blood`.
+  - Unit tests (VM): `*_tests.blood` (`capi_tests.blood`, `spike_layout_tests.blood`, `error_tests.blood`, `ids_tests.blood`, `decode_tests.blood`, `remote_tests.blood`, `branches_tests.blood`, `merges_tests.blood`).
   - Ignored local vendor directory: `lore/vendor/` (header for `tools/generate.py`, dylib copied beside built binaries by repo scripts).
 - `tools/` — `generate.py` (clang JSON AST and record layouts -> `lore/capi.blood` + `lore/capi_tests.blood`), `repack.py` (normalizes upstream tarball into `lib/`, `include/`, notices).
 - `examples/quickstart/` + `examples/quickstart.sh` — end-to-end Slice 1 walkthrough.
-- `tests/integration/` (`main.blood`, `server.blood`, `revisions.blood`) + `test-native.sh` + `test-server.py` — real-library native integration suite and optional loopback server harness.
+- `tests/integration/` (`main.blood`, `server.blood`, `revisions.blood`, `branches.blood`) + `test-native.sh` + `test-server.py` — real-library native integration suite and optional loopback server harness.
 - `spike/` + `spike.sh` — Phase 0 spike (kept intact as a smoke test).
 - `skill/SKILL.md` — agent skill for consuming `blood-lore` in downstream Blood projects.
 - `docs/SPIKE.md`, `docs/PHASE1.md` — architecture, verified Lore behaviors, API notes, and slice handoffs.
@@ -74,6 +74,7 @@ Optional loopback server test (never downloads the server): place `loreserver-v0
 - **Identity-less commits succeed silently.** In an offline repository, Lore 0.16.0 commits with `identity: .None` without failing with `MissingIdentity` (110) — the commit simply has no `created-by` metadata.
 - **Per-user directory under `HOME`.** Lore creates `~/Library/Application Support/com.epicgames.lore` even for offline `.Local` repositories. Repo scripts isolate `HOME` inside `build/scratch/`.
 - **Slice 3a reads.** Use `revision`, `revision_detail`, `find_revision`, `parents`, `first_parent`, `is_ancestor`, `history_page`, `history_between`, `file_history` and `diff`. History cursors pin the first unseen ID and clear the branch name. Lore refuses both together. File history may exceed its limit. Keep draining without attaching excess metadata. A changed file can have action `.Keep`. See [Slice 3a](docs/PHASE1.md#slice-3a-revisions-history-and-diffs) before changing traversal or diff decoding.
+- **Slice 3b branches & merges.** Lore archives branches instead of hard-deleting (`DeleteCurrent` 48, `DeleteDefault` 49). `Status.merged_revision` stays set after a committed merge. `merge_conflicts()` returns empty (no error) when no merge is open. On a `sync()`-staged conflicted merge in Lore 0.16.0, `.Mine` writes the server version (`~theirs`) and `.Theirs` writes the local version (`~mine`). A branch previously passed to `merge_into` stayed in `remote_branches()` after `archive_branch` even though `local=1, remote=1`. When resolving with a side, `LORE_EVENT_FILE_STAGE_FILE` puts `from_path` at text index 0 and `path` at index 1. See [Slice 3b](docs/PHASE1.md#slice-3b-branches-and-merges).
 - **Naming and lifecycle.** Blood 0.0.30 rejected `Repository.clone` with `not_built_yet: ownership`, so the method is `Repository.clone_from` (and `clone_with`). Call `lore.shutdown()` at most once after all calls finish; later calls fail with `Error.Kind.ShutDown` (193).
 
 ## Verification before calling work done

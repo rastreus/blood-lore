@@ -1,6 +1,6 @@
 ---
 name: blood-lore
-description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
 ---
 
 # Using `blood-lore`
@@ -17,7 +17,7 @@ Not affiliated with or endorsed by Epic Games.
 
 ## Add the dependency
 
-`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For the revision examples use a commit containing Slice 3a.
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b.
 
 ```sh
 blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
@@ -196,6 +196,43 @@ fn commit_render(repo: lore.Repository, rel_path: str, bytes: Vec<u8>, scene: st
 
 > **Current limit:** Writing typed custom metadata (`lore_metadata_*`, Slice 4) and committing bytes directly in memory without touching a working tree (Slice 5 / Phase 2 provenance layer) are on the **roadmap** and not yet in the high-level Blood API.
 
+### Branches and merges (Slice 3b)
+
+Create and switch branches, inspect branch diffs, handle conflicts as data in `MergeResult`, resolve by side (`.Mine` / `.Theirs`) or custom merged content (`.Merged`), and commit or abort.
+
+```blood
+let _ = repo.create_branch("lighting-pass", .Some("work"))?
+std.sys.write_text("${repo.path}/scene.txt", "warm\n")?
+let _ = repo.stage(["scene.txt"])?
+let _ = repo.commit("Warm lighting")?
+let _ = repo.switch_branch("main")?
+std.sys.write_text("${repo.path}/scene.txt", "cool\n")?
+let _ = repo.stage(["scene.txt"])?
+let _ = repo.commit("Cool lighting")?
+
+let preview = repo.branch_diff("lighting-pass", "main")?
+let local_branches = repo.branches()?
+let _ = preview.conflicts.len()
+let _ = local_branches.len()
+
+let merged = repo.merge_branch("lighting-pass", lore.MergeOptions { message: .Some("Merge lighting") })?
+if merged.has_conflicts() {
+    let open = repo.merge_conflicts()?
+    for c in open {
+        std.sys.Stdio.eprintln("Conflict: ${c.path} (${c.mine_path()}, ${c.theirs_path()})")
+    }
+    let paths = merged.conflict_paths()
+    let _ = repo.resolve_conflicts(paths, .Theirs)?
+    let _ = repo.commit("Resolve lighting merge")?
+}
+repo.archive_branch("lighting-pass")?
+```
+
+- `repo.create_branch(name, category)` creates the branch at the current revision and switches to it. `repo.archive_branch(name)` archives it (Lore does not hard-delete branches; `.DeleteCurrent` 48 and `.DeleteDefault` 49 protect active/default branches). Use `repo.branches(true)` to include archived branches, and `repo.remote_branches()` to list server branches.
+- When `repo.sync()` returns `has_conflicts: true` (`revision_number == 0`), inspect with `repo.merge_conflicts()` / `repo.status()?.has_conflicts()`, resolve with `repo.resolve_conflicts(paths, side)` (for `.Merged`, write conflict-free content first — Lore skips files still holding markers), then call `repo.commit(message)` or `repo.abort_merge()`.
+- **Lore 0.16.0 sync-merge quirk:** on a merge staged by `sync()`, `.Mine` applies the server version (`~theirs`) and `.Theirs` applies the local version (`~mine`). On local `merge_branch` merges, `.Mine` and `.Theirs` match `~mine` and `~theirs`.
+- `repo.revert(spec, options)` and `repo.cherry_pick(spec, options)` return the same `MergeResult`. `repo.resolve_conflicts`, `repo.unresolve_conflicts`, `repo.restart_merge`, and `repo.abort_merge` handle both branch merges and reverts.
+
 ### Remote operations (Slice 2)
 
 For `push` and `clone_from`, set `offline: false`. Create a source repository with its full repository URL as `name`.
@@ -249,7 +286,6 @@ Do not document or call these as high-level `lore.*` functions yet:
 
 | Phase / Slice | Scope |
 | --- | --- |
-| Phase 1 Slice 3b | Branches and merges |
 | Phase 1 Slice 4 | Writing typed metadata and dependencies (reading `Revision.metadata` works now) |
 | Phase 1 Slice 5 | Revision trees and direct content store access |
 | Phase 1 Slice 6 | Locks, notifications, authentication |

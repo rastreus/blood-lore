@@ -1,0 +1,336 @@
+/// Branch listing, creation, switching, archiving, protection, and reset operations.
+namespace lore
+
+/// Where a branch record is held.
+@derive(Eq, Copy, Show)
+pub enum Branch.Location {
+    Local,
+    Remote,
+}
+
+pub fn Branch.Location.from_raw(raw: u32) -> Branch.Location {
+    if raw == LORE_BRANCH_LOCATION_REMOTE { .Remote } else { .Local }
+}
+
+/// Summary of a local or remote branch reported by `branches` / `remote_branches`.
+@derive(Eq)
+pub struct Branch {
+    pub id: BranchId
+    pub name: str
+    pub category: str
+    pub latest_revision: Option<RevisionId>
+    pub location: Branch.Location
+    pub creator: str
+    pub created_ms: u64
+    pub is_current: bool
+    pub is_archived: bool
+}
+
+/// Detailed metadata for a branch, including where it branched from.
+@derive(Eq)
+pub struct BranchInfo {
+    pub id: BranchId
+    pub name: str
+    pub category: str
+    pub latest_revision: Option<RevisionId>
+    pub remote_revision: Option<RevisionId>
+    pub parent_id: Option<BranchId>
+    pub branch_point: Option<RevisionId>
+    pub creator: str
+    pub created_ms: u64
+    pub is_archived: bool
+}
+
+/// Options for switching the working directory to a branch.
+@derive(Eq)
+pub struct SwitchBranchOptions {
+    pub revision: Option<RevisionSpecifier> = .None
+    pub discard_local_changes: bool = false
+}
+
+/// Options for archiving a branch.
+@derive(Copy, Eq)
+pub struct ArchiveBranchOptions {
+    pub include_links: bool = false
+    pub include_layers: bool = false
+}
+
+priv fn decode_branch_list_entry(ev: Event) -> Option<Branch> {
+    if ev.tag != LORE_EVENT_BRANCH_LIST_ENTRY || ev.data.len() < 136 {
+        return .None
+    }
+    let id = match branch_id_from_slice(ev.data[4..20]) {
+        .Some(v) => v
+        .None => return .None
+    }
+    .Some(Branch {
+        id
+        name: event_text(ev, 0)
+        category: event_text(ev, 1)
+        latest_revision: revision_id_from_slice(ev.data[56..88])
+        location: Branch.Location.from_raw(std.bytes.load_u32_le(ev.data, 0))
+        creator: event_text(ev, 2)
+        created_ms: std.bytes.load_u64_le(ev.data, 120)
+        is_current: ev.data[128] != 0
+        is_archived: ev.data[129] != 0
+    })
+}
+
+priv fn decode_branch_info(ev: Event) -> Option<BranchInfo> {
+    if ev.tag != LORE_EVENT_BRANCH_INFO || ev.data.len() < 208 {
+        return .None
+    }
+    let id = match branch_id_from_slice(ev.data[0..16]) {
+        .Some(v) => v
+        .None => return .None
+    }
+    .Some(BranchInfo {
+        id
+        name: event_text(ev, 0)
+        category: event_text(ev, 1)
+        latest_revision: revision_id_from_slice(ev.data[48..80])
+        remote_revision: revision_id_from_slice(ev.data[80..112])
+        parent_id: branch_id_from_slice(ev.data[112..128])
+        branch_point: revision_id_from_slice(ev.data[128..160])
+        creator: event_text(ev, 2)
+        created_ms: std.bytes.load_u64_le(ev.data, 176)
+        is_archived: ev.data[200] != 0
+    })
+}
+
+priv fn decode_branch_create(ev: Event) -> Option<Option<RevisionId>> {
+    if ev.tag != LORE_EVENT_BRANCH_CREATE || ev.data.len() < 56 {
+        return .None
+    }
+    .Some(revision_id_from_slice(ev.data[16..48]))
+}
+
+priv fn decode_branch_switch_end(ev: Event) -> Option<Option<RevisionId>> {
+    if ev.tag != LORE_EVENT_BRANCH_SWITCH_END || ev.data.len() < 136 {
+        return .None
+    }
+    .Some(revision_id_from_slice(ev.data[96..128]))
+}
+
+priv fn decode_branch_reset(ev: Event) -> Option<Option<RevisionId>> {
+    if ev.tag != LORE_EVENT_BRANCH_RESET || ev.data.len() < 64 {
+        return .None
+    }
+    .Some(revision_id_from_slice(ev.data[32..64]))
+}
+
+priv fn decode_branch_latest_entry(ev: Event) -> Option<RevisionId> {
+    if ev.tag != LORE_EVENT_BRANCH_LATEST_LIST_ENTRY || ev.data.len() < 48 {
+        return .None
+    }
+    revision_id_from_slice(ev.data[16..48])
+}
+
+/// Lists local branches in the repository.
+pub fn Repository.branches(repo: Repository, including_archived: bool = false) -> Vec<Branch> needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchListArgs {
+            archived: if including_archived { 1 } else { 0 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_list_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let result: Vec<Branch> = []
+    for ev in events {
+        if decode_branch_list_entry(ev) is .Some(b) {
+            result.push(move b)
+        }
+    }
+    result
+}
+
+/// Lists non-archived branches on the configured server.
+pub fn Repository.remote_branches(repo: Repository) -> Vec<Branch> needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, false, true)?
+        let args = BranchListArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.branch_list_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let result: Vec<Branch> = []
+    for ev in events {
+        if decode_branch_list_entry(ev) is .Some(b) {
+            result.push(move b)
+        }
+    }
+    result
+}
+
+/// Creates a branch at the current revision and makes it the current branch.
+pub fn Repository.create_branch(repo: Repository, name: str, category: Option<str> = .None) -> Option<RevisionId> needs { Capi, Sys } fails { Error } {
+    if name.is_empty() {
+        fail invalid_arguments("branch name must not be empty")
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchCreateArgs {
+            branch: to_text(name)?
+            category: to_optional_text(category)?
+            ..BranchCreateArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_create_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let latest: Option<RevisionId> = .None
+    for ev in events {
+        if decode_branch_create(ev) is .Some(rev) {
+            latest = rev
+        }
+    }
+    latest
+}
+
+/// Switches the working directory to `name`, optionally at a specific revision.
+pub fn Repository.switch_branch(repo: Repository, name: str, options: SwitchBranchOptions = SwitchBranchOptions {}) -> Option<RevisionId> needs { Capi, Sys } fails { Error } {
+    if name.is_empty() {
+        fail invalid_arguments("branch name must not be empty")
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchSwitchArgs {
+            branch: to_text(name)?
+            revision: revision_text(options.revision)?
+            reset: if options.discard_local_changes { 1 } else { 0 }
+            ..BranchSwitchArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_switch_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let current: Option<RevisionId> = .None
+    for ev in events {
+        if decode_branch_switch_end(ev) is .Some(rev) {
+            current = rev
+        }
+    }
+    current
+}
+
+/// Returns detailed information about `name`, or the current branch when `.None`.
+pub fn Repository.branch_info(repo: Repository, name: Option<str> = .None) -> BranchInfo needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchInfoArgs {
+            branch: to_optional_text(name)?
+            ..BranchInfoArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_info_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let found: Option<BranchInfo> = .None
+    for ev in events {
+        if decode_branch_info(ev) is .Some(info) {
+            found = .Some(move info)
+        }
+    }
+    match found {
+        .Some(info) => info
+        .None => fail internal_error("branch info did not report a branch")
+    }
+}
+
+/// Archives a branch (Lore archives branches rather than hard-deleting them).
+///
+/// Fails with `Error.Kind.DeleteCurrent` (48) for the active branch and
+/// `Error.Kind.DeleteDefault` (49) for the default branch.
+pub fn Repository.archive_branch(repo: Repository, name: str, options: ArchiveBranchOptions = ArchiveBranchOptions {}) needs { Capi, Sys } fails { Error } {
+    if name.is_empty() {
+        fail invalid_arguments("branch name must not be empty")
+    }
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchArchiveArgs {
+            branch: to_text(name)?
+            include_links: if options.include_links { 1 } else { 0 }
+            include_layers: if options.include_layers { 1 } else { 0 }
+            ..BranchArchiveArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_archive_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+/// Protects a branch on the server so pushes are refused with `NotAuthorized`.
+pub fn Repository.protect_branch(repo: Repository, name: str) needs { Capi, Sys } fails { Error } {
+    if name.is_empty() {
+        fail invalid_arguments("branch name must not be empty")
+    }
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchProtectArgs { branch: to_text(name)? }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_protect_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+/// Removes push protection from a branch on the server.
+pub fn Repository.unprotect_branch(repo: Repository, name: str) needs { Capi, Sys } fails { Error } {
+    if name.is_empty() {
+        fail invalid_arguments("branch name must not be empty")
+    }
+    let _ = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchUnprotectArgs { branch: to_text(name)? }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_unprotect_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+}
+
+/// Moves a branch's local latest revision pointer to `revision`.
+pub fn Repository.reset_branch(repo: Repository, revision: RevisionSpecifier, branch: Option<str> = .None) -> Option<RevisionId> needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchResetArgs {
+            revision: to_text(revision.raw)?
+            branch: to_optional_text(branch)?
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_reset_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let latest: Option<RevisionId> = .None
+    for ev in events {
+        if decode_branch_reset(ev) is .Some(rev) {
+            latest = rev
+        }
+    }
+    latest
+}
+
+/// Lists revisions that have been the latest pointer of `branch`, newest first.
+pub fn Repository.branch_latest_revisions(repo: Repository, branch: Option<str> = .None, limit: u32 = 30) -> Vec<RevisionId> needs { Capi, Sys } fails { Error } {
+    if limit == 0 {
+        fail invalid_arguments("branch latest revisions limit must be at least 1")
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchLatestListArgs {
+            branch: to_optional_text(branch)?
+            limit
+            ..BranchLatestListArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_latest_list_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let result: Vec<RevisionId> = []
+    for ev in events {
+        if decode_branch_latest_entry(ev) is .Some(id) {
+            result.push(id)
+        }
+    }
+    result
+}
