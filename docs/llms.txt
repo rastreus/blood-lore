@@ -4,6 +4,8 @@
 
 Phase 1 and Phase 2 are complete. Generated declarations cover 356 functions. Typed wrappers use 139 of 172 operation families, plus Phase 2 `commit_batch` and `Provenance` helpers with `bloodshot`- and `blood-sound`-shaped demos. Service tests cover absent-service behavior only.
 
+The home page opens with a 61 second introduction film, [blood-lore-intro.mp4](https://rastreus.com/blood-lore/blood-lore-intro.mp4). Under it, "why lore, why blood-lore" gives the reasons to use it: Blood programs make big files, Lore stores chunks instead of copies, assets get branches, merges, history and diffs, provenance lives in the history, and a program can commit its own work from memory. Code stays in git and assets live in Lore.
+
 Runs on Apple silicon Macs with macOS 15 or later and Xcode Command Line Tools.
 
 - [Agent skill](https://raw.githubusercontent.com/rastreus/blood-lore/main/skill/SKILL.md): use blood-lore in another Blood project. Start here.

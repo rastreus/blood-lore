@@ -24,6 +24,15 @@ a:hover { color: var(--ink); }
 h1, h2, h3, dt, .lead, .name { color: var(--ink); font-weight: 500; }
 mark { padding: 0 .2em; white-space: nowrap; color: #fff; background: var(--red); }
 
+.film {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin-block: clamp(1.25rem, 4vh, 2.5rem);
+  mix-blend-mode: lighten; /* browsers decode the film's ground a shade darker than the page */
+}
+
 .hero {
   display: grid;
   grid-template-columns: 17rem 1fr;

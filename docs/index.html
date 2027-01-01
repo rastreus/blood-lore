@@ -24,6 +24,52 @@
 </head>
 <body>
   <main>
+    <video class="film" src="blood-lore-intro.mp4" poster="blood-lore-intro.png" width="1920" height="1080"
+      autoplay muted loop playsinline controls preload="metadata"
+      aria-label="The blood-lore introduction, a 61 second film in moving type: what Lore is, how it stores big files next to Git LFS, and why to commit them from Blood. A red drop falls into the emblem at the start and the end.">
+      <a href="blood-lore-intro.mp4">watch the introduction</a>, 61 seconds.
+    </video>
+
+    <section aria-labelledby="why">
+      <div class="label">
+        <h2 id="why">why lore, why blood-lore</h2>
+        <p>for your next Blood project.</p>
+      </div>
+      <div>
+        <dl class="uses">
+          <div>
+            <dt>Blood programs make big files</dt>
+            <dd>renders, audio, textures, levels. bloodshot, blood-sound, BloodKit and games
+              all write the files git handles worst.</dd>
+          </div>
+          <div>
+            <dt>Lore stores chunks, not copies</dt>
+            <dd>a new version costs about what changed, not the whole file.
+              in <a href="https://x.com/mattt/status/2116159688052208052">Mattt’s lore-swift trial</a>,
+              a 395&nbsp;MB project fit in a 4.8&nbsp;MiB store, and five small edits to a 32&nbsp;MB WAV
+              added 155&nbsp;MiB in Git LFS and 1.9&nbsp;MiB in Lore.</dd>
+          </div>
+          <div>
+            <dt>assets get a real version graph</dt>
+            <dd>branch, merge, and see which files conflict before you pick a side.
+              history and diffs cover the files no one can merge by hand.</dd>
+          </div>
+          <div>
+            <dt>provenance lives in the history</dt>
+            <dd>files and revisions carry typed metadata, and tagged dependencies point a file at its inputs.
+              a render can keep its scene, seed and settings.</dd>
+          </div>
+          <div>
+            <dt>the program commits its own work</dt>
+            <dd>blood-lore commits a batch straight from memory, provenance included: no working files, no shelling out.
+              code stays in git, and assets live in Lore beside it.</dd>
+          </div>
+        </dl>
+        <p>start with the <a href="#quickstart">quickstart</a>, or hand your agent the
+          <a href="https://github.com/rastreus/blood-lore/blob/main/skill/SKILL.md">skill</a>.</p>
+      </div>
+    </section>
+
     <header class="hero">
       <img src="logo.svg" width="208" height="188" alt="A red drop inside three crossing orbits">
       <div>

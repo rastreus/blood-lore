@@ -2,8 +2,9 @@
 
 60.8 seconds at 1080p30, with sound: 1,824 frames. It opens and closes on the same fall of the same drop, played once through: the
 drop forms, falls, lands and settles, and the finished mark stands still for 0.9 seconds before the cut. Looped, the film cuts from
-that mark back to the empty orbit it opens on, and the end of its sound leads into the start. The film is build output and is not
-in git.
+that mark back to the empty orbit it opens on, and the end of its sound leads into the start. The film here is build output and is not
+in git. The copy the site plays is: `docs/blood-lore-intro.mp4`, with its settled mark as the poster, `docs/blood-lore-intro.png`.
+After a new cut, replace both.
 
 Bloodshot draws all of it and blood-sound plays all of it. There are no stills, no footage and no recordings.
 
