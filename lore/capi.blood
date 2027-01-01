@@ -1,31 +1,3043 @@
-/// The part of `lore.h` 0.16.0 that the spike calls, declared by hand against the header.
-/// `capi_tests.blood` holds sizes and offsets to what clang says of the same header.
+// Generated from Lore 0.16.0 by python3 tools/generate.py. Do not edit.
 namespace lore
 
-/// `lore_string_t`. An empty one is a null pointer with length 0.
+pub const LORE_INTERFACE_VERSION: str = "0.16.0"
+// SKIP LORE_STORE_INVALID compound literal. Use Store {}.
+// SKIP LORE_REVISION_TREE_INVALID compound literal. Use RevisionTree {}.
+
+// lore_metadata_type_t
+pub const LORE_METADATA_TYPE_ADDRESS: u32 = 1
+pub const LORE_METADATA_TYPE_BOOLEAN: u32 = 2
+pub const LORE_METADATA_TYPE_CONTEXT: u32 = 3
+pub const LORE_METADATA_TYPE_HASH: u32 = 4
+pub const LORE_METADATA_TYPE_NUMERIC: u32 = 5
+pub const LORE_METADATA_TYPE_STRING: u32 = 6
+pub const LORE_METADATA_TYPE_BINARY: u32 = 255
+
+// lore_log_level_t
+pub const LORE_LOG_LEVEL_NONE: u32 = 0
+pub const LORE_LOG_LEVEL_TRACE: u32 = 1
+pub const LORE_LOG_LEVEL_DEBUG: u32 = 2
+pub const LORE_LOG_LEVEL_INFO: u32 = 3
+pub const LORE_LOG_LEVEL_WARN: u32 = 4
+pub const LORE_LOG_LEVEL_ERROR: u32 = 5
+
+// lore_branch_location_t
+pub const LORE_BRANCH_LOCATION_LOCAL: u32 = 0
+pub const LORE_BRANCH_LOCATION_REMOTE: u32 = 1
+
+// lore_file_action_t
+pub const LORE_FILE_ACTION_KEEP: u32 = 0
+pub const LORE_FILE_ACTION_ADD: u32 = 1
+pub const LORE_FILE_ACTION_DELETE: u32 = 2
+pub const LORE_FILE_ACTION_MOVE: u32 = 3
+pub const LORE_FILE_ACTION_COPY: u32 = 4
+
+// lore_link_staged_state_t
+pub const LORE_LINK_STAGED_STATE_NONE: u32 = 0
+pub const LORE_LINK_STAGED_STATE_ADDED: u32 = 1
+pub const LORE_LINK_STAGED_STATE_REMOVED: u32 = 2
+pub const LORE_LINK_STAGED_STATE_MODIFIED: u32 = 3
+
+// lore_repository_instance_vfs_t
+pub const LORE_REPOSITORY_INSTANCE_VFS_UNKNOWN: u32 = 0
+pub const LORE_REPOSITORY_INSTANCE_VFS_NONE: u32 = 1
+pub const LORE_REPOSITORY_INSTANCE_VFS_SWFS: u32 = 2
+pub const LORE_REPOSITORY_INSTANCE_VFS_FUSE: u32 = 3
+pub const LORE_REPOSITORY_INSTANCE_VFS_UNREADABLE: u32 = 4
+
+// lore_repository_instance_mount_state_t
+pub const LORE_REPOSITORY_INSTANCE_MOUNT_STATE_UNKNOWN: u32 = 0
+pub const LORE_REPOSITORY_INSTANCE_MOUNT_STATE_MOUNTED: u32 = 1
+pub const LORE_REPOSITORY_INSTANCE_MOUNT_STATE_NOT_MOUNTED: u32 = 2
+
+// lore_node_type_t
+pub const LORE_NODE_TYPE_DIRECTORY: u32 = 0
+pub const LORE_NODE_TYPE_FILE: u32 = 1
+pub const LORE_NODE_TYPE_LINK: u32 = 2
+
+// lore_revision_resolve_target_t
+pub const LORE_REVISION_RESOLVE_TARGET_NUMBER: u32 = 1
+pub const LORE_REVISION_RESOLVE_TARGET_LATEST: u32 = 2
+pub const LORE_REVISION_RESOLVE_TARGET_SIGNATURE: u32 = 3
+
+// lore_error_code_t
+pub const LORE_ERROR_CODE_NONE: i32 = 0
+pub const LORE_ERROR_CODE_INVALID_ARGUMENTS: i32 = 3
+pub const LORE_ERROR_CODE_INVALID_PATH: i32 = 4
+pub const LORE_ERROR_CODE_INVALID_ADDRESS: i32 = 5
+pub const LORE_ERROR_CODE_NOT_A_LINK: i32 = 6
+pub const LORE_ERROR_CODE_NOT_A_LAYER: i32 = 7
+pub const LORE_ERROR_CODE_INVALID_NODE_HIERARCHY: i32 = 8
+pub const LORE_ERROR_CODE_NOT_SUPPORTED: i32 = 9
+pub const LORE_ERROR_CODE_NOT_AUTHENTICATED: i32 = 16
+pub const LORE_ERROR_CODE_NOT_AUTHORIZED: i32 = 17
+pub const LORE_ERROR_CODE_TOKEN_NOT_FOUND: i32 = 18
+pub const LORE_ERROR_CODE_WRITE_REQUIRED: i32 = 19
+pub const LORE_ERROR_CODE_DISCONNECTED: i32 = 28
+pub const LORE_ERROR_CODE_NOT_CONNECTED: i32 = 29
+pub const LORE_ERROR_CODE_MAINTENANCE: i32 = 30
+pub const LORE_ERROR_CODE_SLOW_DOWN: i32 = 31
+pub const LORE_ERROR_CODE_SERVICE_UNAVAILABLE: i32 = 32
+pub const LORE_ERROR_CODE_CANCELLED: i32 = 33
+pub const LORE_ERROR_CODE_NOTHING_STAGED: i32 = 40
+pub const LORE_ERROR_CODE_BRANCH_ADVANCED: i32 = 41
+pub const LORE_ERROR_CODE_DIVERGENT: i32 = 42
+pub const LORE_ERROR_CODE_CONFLICT: i32 = 43
+pub const LORE_ERROR_CODE_LOCAL_MODIFICATIONS: i32 = 44
+pub const LORE_ERROR_CODE_LOCK_NOT_OWNED: i32 = 45
+pub const LORE_ERROR_CODE_IDENTICAL_METADATA: i32 = 46
+pub const LORE_ERROR_CODE_DELETE_PROTECTED: i32 = 47
+pub const LORE_ERROR_CODE_DELETE_CURRENT: i32 = 48
+pub const LORE_ERROR_CODE_DELETE_DEFAULT: i32 = 49
+pub const LORE_ERROR_CODE_MOUNTS_BUSY: i32 = 51
+pub const LORE_ERROR_CODE_LINK_DIVERGENT: i32 = 52
+pub const LORE_ERROR_CODE_LINK_PINS_DIVERGE: i32 = 53
+pub const LORE_ERROR_CODE_REPOSITORY_RENAME_INCOMPLETE: i32 = 54
+pub const LORE_ERROR_CODE_WOULD_BLOCK: i32 = 55
+pub const LORE_ERROR_CODE_ALREADY_LINKED: i32 = 56
+pub const LORE_ERROR_CODE_BRANCH_ALREADY_EXISTS: i32 = 57
+pub const LORE_ERROR_CODE_REPOSITORY_ALREADY_EXISTS: i32 = 58
+pub const LORE_ERROR_CODE_ALREADY_EXISTS: i32 = 59
+pub const LORE_ERROR_CODE_NOT_FOUND: i32 = 79
+pub const LORE_ERROR_CODE_ADDRESS_NOT_FOUND: i32 = 80
+pub const LORE_ERROR_CODE_PAYLOAD_NOT_FOUND: i32 = 81
+pub const LORE_ERROR_CODE_FILE_NOT_FOUND: i32 = 82
+pub const LORE_ERROR_CODE_NODE_NOT_FOUND: i32 = 83
+pub const LORE_ERROR_CODE_LINK_NOT_FOUND: i32 = 84
+pub const LORE_ERROR_CODE_LINK_PATH_NOT_FOUND: i32 = 85
+pub const LORE_ERROR_CODE_LAYER_NOT_FOUND: i32 = 86
+pub const LORE_ERROR_CODE_BRANCH_NOT_FOUND: i32 = 87
+pub const LORE_ERROR_CODE_REVISION_NOT_FOUND: i32 = 88
+pub const LORE_ERROR_CODE_REPOSITORY_NOT_FOUND: i32 = 89
+pub const LORE_ERROR_CODE_SHARED_STORE_NOT_FOUND: i32 = 90
+pub const LORE_ERROR_CODE_LOCK_NOT_FOUND: i32 = 91
+pub const LORE_ERROR_CODE_PLUGIN_NOT_FOUND: i32 = 92
+pub const LORE_ERROR_CODE_MISSING_IDENTITY: i32 = 110
+pub const LORE_ERROR_CODE_NO_REMOTE: i32 = 111
+pub const LORE_ERROR_CODE_PLUGIN_CONFIG_ERROR: i32 = 112
+pub const LORE_ERROR_CODE_PLUGIN_INIT_ERROR: i32 = 113
+pub const LORE_ERROR_CODE_OVERSIZED: i32 = 118
+pub const LORE_ERROR_CODE_MAX_HISTORY_SEARCH_DEPTH: i32 = 119
+pub const LORE_ERROR_CODE_INEFFICIENT_COMPRESSION: i32 = 120
+pub const LORE_ERROR_CODE_SHUT_DOWN: i32 = 193
+pub const LORE_ERROR_CODE_CALLS_STILL_RUNNING: i32 = 194
+pub const LORE_ERROR_CODE_SHUT_DOWN_IN_CALLBACK: i32 = 195
+pub const LORE_ERROR_CODE_INTERNAL: i32 = -1
+
+// lore_external_root_state_t
+pub const LORE_EXTERNAL_ROOT_STATE_AVAILABLE: u32 = 0
+pub const LORE_EXTERNAL_ROOT_STATE_UNAVAILABLE: u32 = 1
+pub const LORE_EXTERNAL_ROOT_STATE_INTERRUPTED: u32 = 2
+
+// lore_file_audit_outcome_t
+pub const LORE_FILE_AUDIT_OUTCOME_ATTRIBUTED: u32 = 0
+pub const LORE_FILE_AUDIT_OUTCOME_UNCOMMITTED: u32 = 1
+pub const LORE_FILE_AUDIT_OUTCOME_BUDGET_EXHAUSTED: u32 = 2
+pub const LORE_FILE_AUDIT_OUTCOME_OBLITERATED: u32 = 3
+pub const LORE_FILE_AUDIT_OUTCOME_BINARY_IN_HISTORY: u32 = 4
+pub const LORE_FILE_AUDIT_OUTCOME_LINK_UNAVAILABLE: u32 = 5
+pub const LORE_FILE_AUDIT_OUTCOME_CONTENT_UNAVAILABLE: u32 = 6
+pub const LORE_FILE_AUDIT_OUTCOME_UNRESOLVED: u32 = 7
+
+// lore_repository_instance_delete_phase_t
+pub const LORE_REPOSITORY_INSTANCE_DELETE_PHASE_UNMOUNTING: u32 = 0
+pub const LORE_REPOSITORY_INSTANCE_DELETE_PHASE_DEREGISTERING: u32 = 1
+pub const LORE_REPOSITORY_INSTANCE_DELETE_PHASE_DELETING_FILES: u32 = 2
+
+// lore_repository_instance_clone_method_t
+pub const LORE_REPOSITORY_INSTANCE_CLONE_METHOD_SHARES_BLOCKS: u32 = 0
+pub const LORE_REPOSITORY_INSTANCE_CLONE_METHOD_COPIES_BYTES: u32 = 1
+pub const LORE_REPOSITORY_INSTANCE_CLONE_METHOD_UNSUPPORTED: u32 = 2
+
+// lore_repository_instance_clone_phase_t
+pub const LORE_REPOSITORY_INSTANCE_CLONE_PHASE_REMOVING_LEFTOVER: u32 = 0
+pub const LORE_REPOSITORY_INSTANCE_CLONE_PHASE_WRITING_RECORDS: u32 = 1
+pub const LORE_REPOSITORY_INSTANCE_CLONE_PHASE_COPYING: u32 = 2
+pub const LORE_REPOSITORY_INSTANCE_CLONE_PHASE_REGISTERING: u32 = 3
+
+// lore_link_pin_resolution_t
+pub const LORE_LINK_PIN_RESOLUTION_MINE: u32 = 0
+pub const LORE_LINK_PIN_RESOLUTION_THEIRS: u32 = 1
+
+// lore_unmergeable_source_t
+pub const LORE_UNMERGEABLE_SOURCE_NEITHER: u32 = 0
+pub const LORE_UNMERGEABLE_SOURCE_FILE: u32 = 1
+pub const LORE_UNMERGEABLE_SOURCE_EXTENSION_LIST: u32 = 2
+pub const LORE_UNMERGEABLE_SOURCE_LIST_UNAVAILABLE: u32 = 3
+
+// lore_auth_mode_t
+pub const LORE_AUTH_MODE_AUTO: u32 = 0
+pub const LORE_AUTH_MODE_GRPC: u32 = 1
+pub const LORE_AUTH_MODE_OIDC: u32 = 2
+
+// lore_unmergeable_decision_t
+pub const LORE_UNMERGEABLE_DECISION_UNMERGEABLE: u32 = 1
+pub const LORE_UNMERGEABLE_DECISION_MERGEABLE: u32 = 2
+pub const LORE_UNMERGEABLE_DECISION_AUTO: u32 = 3
+
+// lore_vfs_type_t
+pub const LORE_VFS_TYPE_NONE: u32 = 0
+pub const LORE_VFS_TYPE_DEFAULT: u32 = 1
+pub const LORE_VFS_TYPE_SWFS: u32 = 2
+pub const LORE_VFS_TYPE_FUSE: u32 = 3
+
+// lore_shared_store_mode_t
+pub const LORE_SHARED_STORE_MODE_INHERIT: u32 = 0
+pub const LORE_SHARED_STORE_MODE_ENABLED: u32 = 1
+pub const LORE_SHARED_STORE_MODE_DISABLED: u32 = 2
+
+// lore_key_type_t
+pub const LORE_KEY_TYPE_UNTYPED: u32 = 0
+pub const LORE_KEY_TYPE_BRANCH_METADATA: u32 = 1
+pub const LORE_KEY_TYPE_BRANCH_ID: u32 = 2
+pub const LORE_KEY_TYPE_BRANCH_LATEST_POINTER: u32 = 3
+pub const LORE_KEY_TYPE_REPOSITORY_METADATA: u32 = 4
+pub const LORE_KEY_TYPE_REPOSITORY_ID: u32 = 5
+pub const LORE_KEY_TYPE_INSTANCE: u32 = 6
+pub const LORE_KEY_TYPE_RESOLVE: u32 = 7
+pub const LORE_KEY_TYPE_SCOPE_METADATA: u32 = 8
+pub const LORE_KEY_TYPE_SCOPE_ID: u32 = 9
+
+// lore_node_staged_action_t
+pub const LORE_NODE_STAGED_ACTION_NONE: u32 = 0
+pub const LORE_NODE_STAGED_ACTION_ADD: u32 = 1
+pub const LORE_NODE_STAGED_ACTION_MODIFY: u32 = 2
+pub const LORE_NODE_STAGED_ACTION_DELETE: u32 = 3
+pub const LORE_NODE_STAGED_ACTION_MOVE: u32 = 4
+pub const LORE_NODE_STAGED_ACTION_COPY: u32 = 5
+
+// lore_compression_mode_t
+pub const LORE_COMPRESSION_MODE_NOT_SPECIFIED: u32 = 0
+pub const LORE_COMPRESSION_MODE_NO_COMPRESSION: u32 = 1
+pub const LORE_COMPRESSION_MODE_LZ4: u32 = 2
+pub const LORE_COMPRESSION_MODE_OODLE: u32 = 3
+pub const LORE_COMPRESSION_MODE_ZSTD: u32 = 4
+
+/// lore_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct ProgressEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_string_t
 @repr(C) @derive(Copy)
 pub struct Text {
     pub at: u64 = 0
     pub len: u64 = 0
 }
 
-/// A Lore string for `s`, which lives as long as the arena it is made in. Lore copies a call's
-/// arguments before the call returns, so the arena need only outlast the call that starts the work.
-pub fn Text.of(s: str) -> Text needs { std.mem.Arena } fails { std.Malformed } {
-    if s.is_empty() { return Text {} }
-    let c = std.ffi.CStr.from_str(s)?
-    Text { at: c.as_ptr(), len: s.len() }
+/// lore_trace_location_t
+@repr(C) @derive(Copy)
+pub struct TraceLocation {
+    pub file: Text = Text {}
+    pub line: u32 = 0
+    pub column: u32 = 0
+    pub context: Text = Text {}
 }
 
-/// `lore_string_array_t`.
+/// lore_trace_location_array_t
+@repr(C) @derive(Copy)
+pub struct TraceLocationArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_error_detail_t
+@repr(C) @derive(Copy)
+pub struct ErrorDetail {
+    pub error_code: i32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    pub message: Text = Text {}
+    pub trace_locations: TraceLocationArray = TraceLocationArray {}
+}
+
+/// lore_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct CompleteEventData {
+    pub status: i32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_hash_t
+@repr(C) @derive(Copy)
+pub struct Hash {
+    pub data: [u8; 32] = [0; 32]
+}
+
+/// lore_context_t
+@repr(C) @derive(Copy)
+pub struct Context {
+    pub data: [u8; 16] = [0; 16]
+}
+
+/// lore_address_t
+@repr(C) @derive(Copy)
+pub struct Address {
+    pub hash: Hash = Hash {}
+    pub context: Context = Context {}
+}
+
+/// lore_binary_t
+@repr(C) @derive(Copy)
+pub struct Binary {
+    pub payload: u64 = 0
+    pub length: u64 = 0
+}
+
+/// lore_metadata_t
+@repr(C) @derive(Copy)
+pub struct Metadata {
+    pub tag: u32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    // SKIP lore_metadata_t anonymous union members. The tag selects the active member.
+    pub payload: [u64; 6] = [0; 6]
+}
+
+/// lore_metadata_event_data_t
+@repr(C)
+pub struct MetadataEventData {
+    pub key: Text = Text {}
+    pub value: Metadata = Metadata {}
+}
+
+/// lore_log_event_data_t
+@repr(C) @derive(Copy)
+pub struct LogEventData {
+    pub level: u32 = 0
+    pub category: u32 = 0
+    pub timestamp: u64 = 0
+    pub location: Text = Text {}
+    pub message: Text = Text {}
+}
+
+/// lore_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct EndEventData {
+    pub unused: u32 = 0
+}
+
+/// lore_maintenance_event_data_t
+@repr(C) @derive(Copy)
+pub struct MaintenanceEventData {
+    pub message: Text = Text {}
+}
+
+/// lore_auth_url_event_data_t
+@repr(C) @derive(Copy)
+pub struct AuthUrlEventData {
+    pub url: Text = Text {}
+    pub user_code: Text = Text {}
+}
+
+/// lore_auth_user_info_event_data_t
+@repr(C) @derive(Copy)
+pub struct AuthUserInfoEventData {
+    pub id: Text = Text {}
+    pub name: Text = Text {}
+}
+
+/// lore_auth_user_token_event_data_t
+@repr(C)
+pub struct AuthUserTokenEventData {
+    pub id: Text = Text {}
+    pub name: Text = Text {}
+    pub token: Text = Text {}
+    pub preferred_username: Text = Text {}
+    pub flag_service_account: u8 = 0
+    pub pad_65: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub expires: u64 = 0
+    pub refresh_expires: u64 = 0
+    pub refreshable: u8 = 0
+    pub session_valid: u8 = 0
+    pub pad_90: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_auth_identity_event_data_t
+@repr(C)
+pub struct AuthIdentityEventData {
+    pub auth_url: Text = Text {}
+    pub resource: Text = Text {}
+    pub user_id: Text = Text {}
+    pub authorized_domains: Text = Text {}
+    pub expires: u64 = 0
+    pub token: Text = Text {}
+    pub claims: Text = Text {}
+}
+
+/// lore_branch_create_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchCreateEventData {
+    pub name: Text = Text {}
+    pub latest: Hash = Hash {}
+    pub is_commit: u8 = 0
+    pub pad_49: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_instance_id_t
+@repr(C) @derive(Copy)
+pub struct InstanceId {
+    pub data: [u8; 16] = [0; 16]
+}
+
+/// lore_instance_id_array_t
+@repr(C) @derive(Copy)
+pub struct InstanceIdArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_string_array_t
 @repr(C) @derive(Copy)
 pub struct Texts {
     pub at: u64 = 0
     pub count: u64 = 0
 }
 
-/// `lore_global_args_t`. Lore asks for every byte to be zeroed, padding included, so the padding is
-/// spelled out here and in the other arguments. Leave it alone.
+/// lore_branch_multiple_instance_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMultipleInstanceEventData {
+    pub branch: Context = Context {}
+    pub instance_ids: InstanceIdArray = InstanceIdArray {}
+    pub instance_paths: Texts = Texts {}
+}
+
+/// lore_branch_archive_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchArchiveEventData {
+    pub name: Text = Text {}
+    pub local: u8 = 0
+    pub remote: u8 = 0
+    pub pad_18: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_list_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchListBeginEventData {
+    pub location: u32 = 0
+}
+
+/// lore_branch_point_t
+@repr(C) @derive(Copy)
+pub struct BranchPoint {
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_branch_point_array_t
+@repr(C) @derive(Copy)
+pub struct BranchPointArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_branch_list_entry_event_data_t
+@repr(C)
+pub struct BranchListEntryEventData {
+    pub location: u32 = 0
+    pub id: Context = Context {}
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+    pub name: Text = Text {}
+    pub category: Text = Text {}
+    pub latest: Hash = Hash {}
+    pub stack: BranchPointArray = BranchPointArray {}
+    pub creator: Text = Text {}
+    pub created: u64 = 0
+    pub is_current: u8 = 0
+    pub archived: u8 = 0
+    pub pad_130: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_list_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchListEndEventData {
+    pub location: u32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    pub count: u64 = 0
+}
+
+/// lore_branch_merge_abort_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeAbortBeginEventData {
+    pub state_staged_revision: Hash = Hash {}
+    pub state_current_revision: Hash = Hash {}
+}
+
+/// lore_branch_merge_abort_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeAbortEndEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_branch_info_event_data_t
+@repr(C)
+pub struct BranchInfoEventData {
+    pub id: Context = Context {}
+    pub name: Text = Text {}
+    pub category: Text = Text {}
+    pub latest: Hash = Hash {}
+    pub latest_remote: Hash = Hash {}
+    pub parent: Context = Context {}
+    pub branch_point: Hash = Hash {}
+    pub creator: Text = Text {}
+    pub created: u64 = 0
+    pub stack: BranchPointArray = BranchPointArray {}
+    pub archived: u8 = 0
+    pub pad_201: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_diff_begin_event_data_t
+@repr(C)
+pub struct BranchDiffBeginEventData {
+    pub source_branch: Context = Context {}
+    pub source_branch_name: Text = Text {}
+    pub source_revision: Hash = Hash {}
+    pub target_branch: Context = Context {}
+    pub target_branch_name: Text = Text {}
+    pub target_revision: Hash = Hash {}
+    pub base_revision: Hash = Hash {}
+}
+
+/// lore_branch_diff_change_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffChangeBeginEventData {
+    pub changes_count: u64 = 0
+}
+
+/// lore_branch_diff_node_data_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffNodeData {
+    pub action: u32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    pub path: Text = Text {}
+    pub automerged: u8 = 0
+    pub pad_25: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub from_path: Text = Text {}
+}
+
+/// lore_branch_diff_change_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffChangeEventData {
+    pub change: BranchDiffNodeData = BranchDiffNodeData {}
+}
+
+/// lore_branch_diff_change_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffChangeEndEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_branch_diff_conflict_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffConflictBeginEventData {
+    pub conflicts_count: u64 = 0
+}
+
+/// lore_branch_diff_conflict_event_data_t
+@repr(C)
+pub struct BranchDiffConflictEventData {
+    pub source_change: BranchDiffNodeData = BranchDiffNodeData {}
+    pub target_change: BranchDiffNodeData = BranchDiffNodeData {}
+}
+
+/// lore_branch_diff_conflict_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffConflictEndEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_branch_diff_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffEndEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_branch_latest_list_entry_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchLatestListEntryEventData {
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_branch_merge_conflict_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeConflictFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_partition_t
+@repr(C) @derive(Copy)
+pub struct Partition {
+    pub data: [u8; 16] = [0; 16]
+}
+
+/// lore_branch_merge_link_skipped_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeLinkSkippedEventData {
+    pub link_path: Text = Text {}
+    pub repository: Partition = Partition {}
+    pub reason: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_merge_unresolve_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeUnresolveFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_branch_merge_unresolve_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeUnresolveRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_branch_merge_into_file_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoFileBeginEventData {
+    pub count: u64 = 0
+}
+
+/// lore_branch_merge_into_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoFileEventData {
+    pub path: Text = Text {}
+    pub action: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+    pub size: u64 = 0
+    pub is_file: u8 = 0
+    pub is_directory: u8 = 0
+    pub is_link: u8 = 0
+    pub pad_35: [u8; 5] = b"\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_merge_into_file_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoFileEndEventData {
+    pub count: u64 = 0
+}
+
+/// lore_branch_merge_into_fragment_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoFragmentBeginEventData {
+    pub fragments: u64 = 0
+}
+
+/// lore_branch_merge_into_fragment_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoFragmentProgressEventData {
+    pub complete: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_branch_merge_into_fragment_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoFragmentEndEventData {
+    pub fragments: u64 = 0
+}
+
+/// lore_branch_merge_into_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoRevisionEventData {
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+}
+
+/// lore_branch_merge_into_sync_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoSyncBeginEventData {
+    pub count: u64 = 0
+}
+
+/// lore_branch_merge_into_sync_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeIntoSyncEndEventData {
+    pub count: u64 = 0
+}
+
+/// lore_branch_merge_resolve_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeResolveFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_branch_merge_resolve_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeResolveRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_branch_merge_start_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeStartBeginEventData {
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+}
+
+/// lore_revision_sync_progress_event_data_t
+@repr(C)
+pub struct RevisionSyncProgressEventData {
+    pub file_update: u64 = 0
+    pub file_update_total: u64 = 0
+    pub file_delete: u64 = 0
+    pub file_delete_total: u64 = 0
+    pub file_automerge: u64 = 0
+    pub file_conflict: u64 = 0
+    pub bytes_update: u64 = 0
+    pub bytes_update_total: u64 = 0
+    pub discovery_complete: u8 = 0
+    pub pad_65: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_merge_start_end_event_data_t
+@repr(C)
+pub struct BranchMergeStartEndEventData {
+    pub stats: RevisionSyncProgressEventData = RevisionSyncProgressEventData {}
+    pub signature: Hash = Hash {}
+    pub has_conflicts: u8 = 0
+    pub pad_105: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_cherry_pick_start_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickStartBeginEventData {
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+}
+
+/// lore_cherry_pick_start_end_event_data_t
+@repr(C)
+pub struct CherryPickStartEndEventData {
+    pub stats: RevisionSyncProgressEventData = RevisionSyncProgressEventData {}
+    pub signature: Hash = Hash {}
+    pub has_conflicts: u8 = 0
+    pub pad_105: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_cherry_pick_abort_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickAbortBeginEventData {
+    pub state_staged_revision: Hash = Hash {}
+    pub state_current_revision: Hash = Hash {}
+}
+
+/// lore_cherry_pick_abort_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickAbortEndEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_cherry_pick_conflict_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickConflictFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_cherry_pick_unresolve_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickUnresolveFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_cherry_pick_unresolve_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickUnresolveRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_cherry_pick_resolve_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickResolveFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_cherry_pick_resolve_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct CherryPickResolveRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_revert_start_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertStartBeginEventData {
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+}
+
+/// lore_revert_start_end_event_data_t
+@repr(C)
+pub struct RevertStartEndEventData {
+    pub stats: RevisionSyncProgressEventData = RevisionSyncProgressEventData {}
+    pub signature: Hash = Hash {}
+    pub has_conflicts: u8 = 0
+    pub pad_105: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revert_abort_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertAbortBeginEventData {
+    pub state_staged_revision: Hash = Hash {}
+    pub state_current_revision: Hash = Hash {}
+}
+
+/// lore_revert_abort_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertAbortEndEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_revert_resolve_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertResolveFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_revert_resolve_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertResolveRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_revert_conflict_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertConflictFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_revert_unresolve_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertUnresolveFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_revert_unresolve_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevertUnresolveRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_branch_protect_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchProtectEventData {
+    pub name: Text = Text {}
+}
+
+/// lore_branch_push_event_data_t
+@repr(C)
+pub struct BranchPushEventData {
+    pub remote: Text = Text {}
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub branch_name: Text = Text {}
+    pub remote_revision: Hash = Hash {}
+    pub local_revision: Hash = Hash {}
+    pub remote_history: u64 = 0
+    pub local_history: u64 = 0
+    pub flag_already_pushed: u8 = 0
+    pub flag_default: u8 = 0
+    pub flag_link: u8 = 0
+    pub flag_layer: u8 = 0
+    pub pad_148: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_branch_push_revision_update_begin_event_data_t
+@repr(C)
+pub struct BranchPushRevisionUpdateBeginEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub old_parent: Hash = Hash {}
+    pub new_parent: Hash = Hash {}
+}
+
+/// lore_branch_push_revision_update_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchPushRevisionUpdateEndEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_branch_push_fragment_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchPushFragmentBeginEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub fragments: u64 = 0
+    pub bytes_total: u64 = 0
+}
+
+/// lore_branch_push_fragment_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchPushFragmentProgressEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub complete: u64 = 0
+    pub count: u64 = 0
+    pub bytes_transferred: u64 = 0
+    pub bytes_total: u64 = 0
+}
+
+/// lore_branch_push_fragment_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchPushFragmentEndEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub fragments: u64 = 0
+    pub bytes_transferred: u64 = 0
+}
+
+/// lore_branch_push_branch_create_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchPushBranchCreateBeginEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub local_revision: Hash = Hash {}
+}
+
+/// lore_branch_push_branch_create_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchPushBranchCreateEndEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub remote_revision: Hash = Hash {}
+}
+
+/// lore_branch_push_revision_push_begin_event_data_t
+@repr(C)
+pub struct BranchPushRevisionPushBeginEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub remote_revision: Hash = Hash {}
+    pub local_revision: Hash = Hash {}
+}
+
+/// lore_branch_push_revision_push_update_event_data_t
+@repr(C)
+pub struct BranchPushRevisionPushUpdateEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub old_revision: Hash = Hash {}
+    pub new_revision: Hash = Hash {}
+    pub new_revision_number: u64 = 0
+}
+
+/// lore_branch_push_revision_push_end_event_data_t
+@repr(C)
+pub struct BranchPushRevisionPushEndEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub old_remote_revision: Hash = Hash {}
+    pub new_remote_revision: Hash = Hash {}
+    pub new_remote_revision_number: u64 = 0
+    pub message: Text = Text {}
+    pub fast_forward_merged: u8 = 0
+    pub pad_121: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_reset_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchResetEventData {
+    pub id: Context = Context {}
+    pub name: Text = Text {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_branch_switch_data_t
+@repr(C)
+pub struct BranchSwitchData {
+    pub id: Context = Context {}
+    pub name: Text = Text {}
+    pub latest_local: Hash = Hash {}
+    pub latest_remote: Hash = Hash {}
+    pub revision: Hash = Hash {}
+    pub location: u32 = 0
+    pub pad_132: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_branch_switch_begin_event_data_t
+@repr(C)
+pub struct BranchSwitchBeginEventData {
+    pub branch: BranchSwitchData = BranchSwitchData {}
+}
+
+/// lore_branch_switch_end_event_data_t
+@repr(C)
+pub struct BranchSwitchEndEventData {
+    pub branch: BranchSwitchData = BranchSwitchData {}
+}
+
+/// lore_branch_unprotect_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchUnprotectEventData {
+    pub name: Text = Text {}
+}
+
+/// lore_file_info_event_data_t
+@repr(C)
+pub struct FileInfoEventData {
+    pub path: Text = Text {}
+    pub context: Context = Context {}
+    pub hash: Hash = Hash {}
+    pub is_file: u8 = 0
+    pub is_dir: u8 = 0
+    pub flag_modified: u8 = 0
+    pub flag_deleted: u8 = 0
+    pub flag_added: u8 = 0
+    pub flag_conflict: u8 = 0
+    pub mode: u16 = 0
+    pub size: u64 = 0
+    pub local_size: u64 = 0
+    pub local_hash: Hash = Hash {}
+    pub filter_size: u64 = 0
+    pub link_path: Text = Text {}
+    pub link_repository: Partition = Partition {}
+    pub link_revision: Hash = Hash {}
+}
+
+/// lore_file_diff_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDiffEventData {
+    pub path: Text = Text {}
+    pub patch: Text = Text {}
+    pub action: u32 = 0
+    pub pad_36: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_file_hash_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileHashEventData {
+    pub path: Text = Text {}
+    pub size: u64 = 0
+    pub hash: Hash = Hash {}
+}
+
+/// lore_file_history_event_data_t
+@repr(C)
+pub struct FileHistoryEventData {
+    pub path: Text = Text {}
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub parent: [Hash; 2] = [Hash {}; 2]
+    pub address: Address = Address {}
+    pub size: u64 = 0
+    pub action: u32 = 0
+    pub pad_196: [u8; 4] = b"\x00\x00\x00\x00"
+    pub from_path: Text = Text {}
+}
+
+/// lore_file_write_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileWriteEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_file_obliterate_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileObliterateEventData {
+    pub address: Address = Address {}
+    pub num_fragments: u64 = 0
+    pub num_payloads: u64 = 0
+}
+
+/// lore_file_dump_event_data_t
+@repr(C)
+pub struct FileDumpEventData {
+    pub address: Address = Address {}
+    pub flags: u32 = 0
+    pub size_payload: u32 = 0
+    pub size_content: u64 = 0
+    pub match_made: u8 = 0
+    pub pad_65: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_file_dependency_add_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyAddBeginEventData {
+    pub path_count: u64 = 0
+    pub dependency_count: u64 = 0
+}
+
+/// lore_file_dependency_add_entry_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyAddEntryEventData {
+    pub path: Text = Text {}
+    pub dependency: Text = Text {}
+    pub tags: Texts = Texts {}
+}
+
+/// lore_file_dependency_add_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyAddEndEventData {
+    pub added_count: u64 = 0
+}
+
+/// lore_file_dependency_remove_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyRemoveBeginEventData {
+    pub path_count: u64 = 0
+    pub dependency_count: u64 = 0
+}
+
+/// lore_file_dependency_remove_entry_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyRemoveEntryEventData {
+    pub path: Text = Text {}
+    pub dependency: Text = Text {}
+    pub tags: Texts = Texts {}
+}
+
+/// lore_file_dependency_remove_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyRemoveEndEventData {
+    pub removed_count: u64 = 0
+}
+
+/// lore_file_dependency_list_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyListBeginEventData {
+    pub file_count: u64 = 0
+}
+
+/// lore_file_dependency_list_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyListFileEventData {
+    pub path: Text = Text {}
+    pub entry_count: u64 = 0
+}
+
+/// lore_file_dependency_list_entry_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyListEntryEventData {
+    pub path: Text = Text {}
+    pub tags: Texts = Texts {}
+    pub depth: u32 = 0
+    pub pad_36: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_file_dependency_list_file_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyListFileEndEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_file_dependency_list_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyListEndEventData {
+    pub total_entry_count: u64 = 0
+}
+
+/// lore_file_reset_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileResetBeginEventData {
+    pub path_count: u64 = 0
+}
+
+/// lore_file_reset_count_data_t
+@repr(C) @derive(Copy)
+pub struct FileResetCountData {
+    pub directory_reset_count: u64 = 0
+    pub directory_delete_count: u64 = 0
+    pub file_reset_count: u64 = 0
+    pub file_delete_count: u64 = 0
+}
+
+/// lore_file_reset_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileResetProgressEventData {
+    pub count: FileResetCountData = FileResetCountData {}
+}
+
+/// lore_file_reset_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileResetEndEventData {
+    pub count: FileResetCountData = FileResetCountData {}
+}
+
+/// lore_file_reset_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileResetFileEventData {
+    pub path: Text = Text {}
+    pub action: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+    pub from_path: Text = Text {}
+}
+
+/// lore_filter_exclude_event_data_t
+@repr(C) @derive(Copy)
+pub struct FilterExcludeEventData {
+    pub reason: u8 = 0
+    pub pad_1: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub path: Text = Text {}
+}
+
+/// lore_file_stage_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileStageBeginEventData {
+    pub path_count: u64 = 0
+}
+
+/// lore_file_stage_count_data_t
+@repr(C)
+pub struct FileStageCountData {
+    pub directory_modify_count: u64 = 0
+    pub directory_add_count: u64 = 0
+    pub directory_delete_count: u64 = 0
+    pub directory_move_count: u64 = 0
+    pub file_modify_count: u64 = 0
+    pub file_add_count: u64 = 0
+    pub file_delete_count: u64 = 0
+    pub file_move_count: u64 = 0
+    pub total_count: u64 = 0
+}
+
+/// lore_file_stage_progress_event_data_t
+@repr(C)
+pub struct FileStageProgressEventData {
+    pub count: FileStageCountData = FileStageCountData {}
+}
+
+/// lore_file_stage_end_event_data_t
+@repr(C)
+pub struct FileStageEndEventData {
+    pub count: FileStageCountData = FileStageCountData {}
+}
+
+/// lore_file_stage_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileStageRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_file_stage_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileStageFileEventData {
+    pub from_path: Text = Text {}
+    pub path: Text = Text {}
+    pub action: u32 = 0
+    pub pad_36: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_file_unstage_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileUnstageBeginEventData {
+    pub path_count: u64 = 0
+}
+
+/// lore_file_unstage_count_data_t
+@repr(C) @derive(Copy)
+pub struct FileUnstageCountData {
+    pub directory_unstaged_count: u64 = 0
+    pub directory_discarded_count: u64 = 0
+    pub file_unstaged_count: u64 = 0
+    pub file_discarded_count: u64 = 0
+    pub total_count: u64 = 0
+}
+
+/// lore_file_unstage_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileUnstageProgressEventData {
+    pub count: FileUnstageCountData = FileUnstageCountData {}
+}
+
+/// lore_file_unstage_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileUnstageEndEventData {
+    pub count: FileUnstageCountData = FileUnstageCountData {}
+}
+
+/// lore_file_unstage_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileUnstageRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_file_unstage_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileUnstageFileEventData {
+    pub path: Text = Text {}
+    pub action: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_fragment_t
+@repr(C) @derive(Copy)
+pub struct Fragment {
+    pub flags: u32 = 0
+    pub size_payload: u32 = 0
+    pub size_content: u64 = 0
+}
+
+/// lore_fragment_write_event_data_t
+@repr(C) @derive(Copy)
+pub struct FragmentWriteEventData {
+    pub fragment: Fragment = Fragment {}
+    pub deduplicated: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_layer_add_event_data_t
+@repr(C)
+pub struct LayerAddEventData {
+    pub target_path: Text = Text {}
+    pub source_repository: Partition = Partition {}
+    pub source_path: Text = Text {}
+    pub metadata: Text = Text {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_layer_entry_event_data_t
+@repr(C)
+pub struct LayerEntryEventData {
+    pub target_path: Text = Text {}
+    pub source_repository: Partition = Partition {}
+    pub source_path: Text = Text {}
+    pub metadata: Text = Text {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_layer_remove_event_data_t
+@repr(C)
+pub struct LayerRemoveEventData {
+    pub target_path: Text = Text {}
+    pub source_repository: Partition = Partition {}
+    pub source_path: Text = Text {}
+    pub revision: Hash = Hash {}
+    pub forced: u8 = 0
+    pub purged: u8 = 0
+    pub pad_82: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub file_count: u64 = 0
+    pub directory_count: u64 = 0
+    pub modified_count: u64 = 0
+}
+
+/// lore_layer_staged_entry_event_data_t
+@repr(C) @derive(Copy)
+pub struct LayerStagedEntryEventData {
+    pub target_path: Text = Text {}
+    pub source_repository: Partition = Partition {}
+    pub staged_file_count: u64 = 0
+}
+
+/// lore_link_branch_create_event_data_t
+@repr(C)
+pub struct LinkBranchCreateEventData {
+    pub link_path: Text = Text {}
+    pub link_repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub reused: u8 = 0
+    pub pad_81: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_link_change_event_data_t
+@repr(C)
+pub struct LinkChangeEventData {
+    pub link_path: Text = Text {}
+    pub link_repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub action: u32 = 0
+    pub pad_84: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_link_entry_event_data_t
+@repr(C)
+pub struct LinkEntryEventData {
+    pub link: Partition = Partition {}
+    pub link_node: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+    pub link_path: Text = Text {}
+    pub source_node: u32 = 0
+    pub pad_44: [u8; 4] = b"\x00\x00\x00\x00"
+    pub source_path: Text = Text {}
+    pub branch: Context = Context {}
+    pub tracking: u8 = 0
+    pub revision: Hash = Hash {}
+    pub pad_113: [u8; 3] = b"\x00\x00\x00"
+    pub flags: u32 = 0
+    pub branch_name: Text = Text {}
+}
+
+/// lore_link_info_event_data_t
+@repr(C)
+pub struct LinkInfoEventData {
+    pub entry: LinkEntryEventData = LinkEntryEventData {}
+    pub remote_revision: Hash = Hash {}
+    pub staged_state: u32 = 0
+    pub pad_172: [u8; 4] = b"\x00\x00\x00\x00"
+    pub staged_file_count: u64 = 0
+}
+
+/// lore_lock_file_acquire_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileAcquireBeginEventData {
+    pub count: u64 = 0
+    pub ignored: u8 = 0
+    pub pad_9: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_lock_file_acquire_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileAcquireEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_lock_file_status_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileStatusBeginEventData {
+    pub count: u64 = 0
+}
+
+/// lore_lock_file_status_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileStatusEventData {
+    pub path: Text = Text {}
+    pub owner: Text = Text {}
+    pub locked_at: u64 = 0
+}
+
+/// lore_lock_file_query_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileQueryBeginEventData {
+    pub count: u64 = 0
+}
+
+/// lore_lock_file_query_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileQueryEventData {
+    pub branch: Context = Context {}
+    pub path: Text = Text {}
+    pub owner: Text = Text {}
+    pub locked_at: u64 = 0
+}
+
+/// lore_lock_file_release_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileReleaseBeginEventData {
+    pub count: u64 = 0
+    pub not_found: u8 = 0
+    pub pad_9: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_lock_file_release_event_data_t
+@repr(C) @derive(Copy)
+pub struct LockFileReleaseEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_metadata_clear_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct MetadataClearFileEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_metadata_clear_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct MetadataClearRevisionEventData {
+    pub revision: Hash = Hash {}
+}
+
+/// lore_path_ignore_event_data_t
+@repr(C) @derive(Copy)
+pub struct PathIgnoreEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_repository_create_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryCreateEventData {
+    pub id: Partition = Partition {}
+    pub name: Text = Text {}
+    pub path: Text = Text {}
+}
+
+/// lore_repository_clone_begin_event_data_t
+@repr(C)
+pub struct RepositoryCloneBeginEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Text = Text {}
+    pub revision: Hash = Hash {}
+    pub path: Text = Text {}
+}
+
+/// lore_repository_clone_count_data_t
+@repr(C)
+pub struct RepositoryCloneCountData {
+    pub file_complete: u64 = 0
+    pub file_retain: u64 = 0
+    pub file_replace: u64 = 0
+    pub file_count: u64 = 0
+    pub file_inflight: u64 = 0
+    pub fragment_inflight: u64 = 0
+    pub bytes_transferred: u64 = 0
+    pub bytes_total: u64 = 0
+    pub discovery_complete: u8 = 0
+    pub pad_65: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_repository_clone_progress_event_data_t
+@repr(C)
+pub struct RepositoryCloneProgressEventData {
+    pub count: RepositoryCloneCountData = RepositoryCloneCountData {}
+}
+
+/// lore_repository_clone_end_event_data_t
+@repr(C)
+pub struct RepositoryCloneEndEventData {
+    pub branch: Text = Text {}
+    pub revision: Hash = Hash {}
+    pub count: RepositoryCloneCountData = RepositoryCloneCountData {}
+}
+
+/// lore_dependency_resolve_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct DependencyResolveBeginEventData {
+    pub root_count: u64 = 0
+}
+
+/// lore_dependency_resolve_item_event_data_t
+@repr(C) @derive(Copy)
+pub struct DependencyResolveItemEventData {
+    pub source: Text = Text {}
+    pub target: Text = Text {}
+    pub tags: Texts = Texts {}
+}
+
+/// lore_dependency_resolve_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct DependencyResolveEndEventData {
+    pub resolved_count: u64 = 0
+}
+
+/// lore_repository_data_event_data_t
+@repr(C)
+pub struct RepositoryDataEventData {
+    pub remote_url: Text = Text {}
+    pub id: Partition = Partition {}
+    pub instance_id: InstanceId = InstanceId {}
+    pub name: Text = Text {}
+    pub description: Text = Text {}
+    pub default_branch: Context = Context {}
+    pub default_branch_name: Text = Text {}
+    pub creator: Text = Text {}
+    pub created: u64 = 0
+}
+
+/// lore_repository_config_get_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryConfigGetEventData {
+    pub key: Text = Text {}
+    pub value: Text = Text {}
+}
+
+/// lore_repository_dump_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryDumpBeginEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+}
+
+/// lore_repository_dump_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryDumpEndEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_repository_list_entry_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryListEntryEventData {
+    pub id: Partition = Partition {}
+    pub name: Text = Text {}
+}
+
+/// lore_repository_instance_event_data_t
+@repr(C)
+pub struct RepositoryInstanceEventData {
+    pub instance_id: InstanceId = InstanceId {}
+    pub path: Text = Text {}
+    pub branch_name: Text = Text {}
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub stale: u8 = 0
+    pub pad_97: [u8; 3] = b"\x00\x00\x00"
+    pub vfs_type: u32 = 0
+    pub mount_state: u32 = 0
+    pub pad_108: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_repository_verify_state_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryVerifyStateBeginEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_repository_verify_state_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryVerifyStateEndEventData {
+    pub healed_staged_state: Hash = Hash {}
+}
+
+/// lore_repository_verify_fragment_match_event_data_t
+@repr(C)
+pub struct RepositoryVerifyFragmentMatchEventData {
+    pub slot: u32 = 0
+    pub index: u32 = 0
+    pub repository: Partition = Partition {}
+    pub address_hash: Hash = Hash {}
+    pub address_context: Context = Context {}
+    pub flags: u32 = 0
+    pub size_payload: u32 = 0
+    pub size_content: u64 = 0
+    pub pack_offset: u32 = 0
+    pub pack_file: u32 = 0
+    pub last_access: u64 = 0
+}
+
+/// lore_repository_verify_fragment_match_event_data_array_t
+@repr(C) @derive(Copy)
+pub struct RepositoryVerifyFragmentMatchEventDataArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_repository_verify_fragment_event_data_t
+@repr(C)
+pub struct RepositoryVerifyFragmentEventData {
+    pub hash: Hash = Hash {}
+    pub group_index: u32 = 0
+    pub bucket_index: u32 = 0
+    pub index_path: Text = Text {}
+    pub entry_count: u32 = 0
+    pub packfile_entry_count: u32 = 0
+    pub match_count: u32 = 0
+    pub pad_68: [u8; 4] = b"\x00\x00\x00\x00"
+    pub matches: RepositoryVerifyFragmentMatchEventDataArray = RepositoryVerifyFragmentMatchEventDataArray {}
+    pub error: Text = Text {}
+}
+
+/// lore_repository_verify_fragment_remote_event_data_t
+@repr(C)
+pub struct RepositoryVerifyFragmentRemoteEventData {
+    pub address_hash: Hash = Hash {}
+    pub address_context: Context = Context {}
+    pub corrupted: u8 = 0
+    pub healed: u8 = 0
+    pub pad_50: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub error: Text = Text {}
+}
+
+/// lore_repository_state_dump_event_data_t
+@repr(C)
+pub struct RepositoryStateDumpEventData {
+    pub revision_number: u64 = 0
+    pub revision: Hash = Hash {}
+    pub tree_hash: Hash = Hash {}
+    pub tree_size: u64 = 0
+}
+
+/// lore_repository_state_dump_node_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryStateDumpNodeEventData {
+    pub name: Text = Text {}
+    pub id: u32 = 0
+    pub parent: u32 = 0
+    pub sibling: u32 = 0
+    pub mode: u16 = 0
+    pub pad_30: [u8; 2] = b"\x00\x00"
+    pub size: u64 = 0
+    pub flags: u16 = 0
+    pub pad_42: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub type_data: Text = Text {}
+}
+
+/// lore_repository_status_revision_event_data_t
+@repr(C)
+pub struct RepositoryStatusRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub branch_name: Text = Text {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub revision_staged: Hash = Hash {}
+    pub revision_merged: Hash = Hash {}
+    pub revision_merged_parent_branch: Hash = Hash {}
+    pub revision_local: Hash = Hash {}
+    pub revision_local_number: u64 = 0
+    pub revision_remote: Hash = Hash {}
+    pub revision_remote_number: u64 = 0
+    pub is_local_ahead: u8 = 0
+    pub is_remote_ahead: u8 = 0
+    pub remote_available: u8 = 0
+    pub remote_authorized: u8 = 0
+    pub remote_branch_exist: u8 = 0
+    pub remote_unauthenticated: u8 = 0
+    pub pad_270: [u8; 2] = b"\x00\x00"
+}
+
+/// lore_repository_status_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryStatusFileEventData {
+    pub path: Text = Text {}
+    pub size: u64 = 0
+    pub action: u32 = 0
+    pub type: u32 = 0
+    pub flag_staged: u8 = 0
+    pub flag_merged: u8 = 0
+    pub flag_conflict: u8 = 0
+    pub flag_conflict_unresolved: u8 = 0
+    pub flag_conflict_automerged: u8 = 0
+    pub flag_conflict_mine: u8 = 0
+    pub flag_conflict_theirs: u8 = 0
+    pub flag_dirty: u8 = 0
+    pub from_path: Text = Text {}
+}
+
+/// lore_repository_status_count_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryStatusCountEventData {
+    pub directories: u64 = 0
+    pub files: u64 = 0
+}
+
+/// lore_repository_status_summary_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryStatusSummaryEventData {
+    pub adds: u64 = 0
+    pub deletes: u64 = 0
+    pub modifies: u64 = 0
+    pub moves: u64 = 0
+    pub copies: u64 = 0
+    pub hash_checks: u64 = 0
+    pub mtime_matches: u64 = 0
+}
+
+/// lore_repository_store_immutable_query_event_data_t
+@repr(C)
+pub struct RepositoryStoreImmutableQueryEventData {
+    pub address: Address = Address {}
+    pub remote: u8 = 0
+    pub pad_49: [u8; 3] = b"\x00\x00\x00"
+    pub status: u32 = 0
+    pub payload: u8 = 0
+    pub subfragment: u8 = 0
+    pub pad_58: [u8; 2] = b"\x00\x00"
+    pub flags: u32 = 0
+    pub payload_size: u32 = 0
+    pub pad_68: [u8; 4] = b"\x00\x00\x00\x00"
+    pub content_size: u64 = 0
+}
+
+/// lore_revision_commit_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionCommitBeginEventData {
+    pub _unused: u32 = 0
+}
+
+/// lore_revision_commit_count_data_t
+@repr(C)
+pub struct RevisionCommitCountData {
+    pub directory_count: u64 = 0
+    pub directory_total: u64 = 0
+    pub file_count: u64 = 0
+    pub file_total: u64 = 0
+    pub directory_delete_count: u64 = 0
+    pub file_modify_count: u64 = 0
+    pub file_delete_count: u64 = 0
+    pub bytes_transferred: u64 = 0
+    pub bytes_total: u64 = 0
+    pub discovery_complete: u8 = 0
+    pub pad_73: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_commit_progress_event_data_t
+@repr(C)
+pub struct RevisionCommitProgressEventData {
+    pub count: RevisionCommitCountData = RevisionCommitCountData {}
+}
+
+/// lore_revision_commit_end_event_data_t
+@repr(C)
+pub struct RevisionCommitEndEventData {
+    pub count: RevisionCommitCountData = RevisionCommitCountData {}
+}
+
+/// lore_revision_commit_revision_event_data_t
+@repr(C)
+pub struct RevisionCommitRevisionEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub parent: Hash = Hash {}
+    pub parent_other: Hash = Hash {}
+}
+
+/// lore_revision_info_event_data_t
+@repr(C)
+pub struct RevisionInfoEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub parent: [Hash; 2] = [Hash {}; 2]
+}
+
+/// lore_revision_info_delta_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionInfoDeltaEventData {
+    pub path: Text = Text {}
+    pub size: u64 = 0
+    pub action: u32 = 0
+    pub flag_modify: u8 = 0
+    pub flag_merged: u8 = 0
+    pub flag_file: u8 = 0
+    pub pad_31: [u8; 1] = b"\x00"
+    pub from_path: Text = Text {}
+}
+
+/// lore_revision_diff_file_event_data_t
+@repr(C)
+pub struct RevisionDiffFileEventData {
+    pub path: Text = Text {}
+    pub action: u32 = 0
+    pub old_is_file: u8 = 0
+    pub new_is_file: u8 = 0
+    pub old_address: Address = Address {}
+    pub new_address: Address = Address {}
+    pub pad_118: [u8; 2] = b"\x00\x00"
+    pub from_path: Text = Text {}
+}
+
+/// lore_revision_find_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionFindEventData {
+    pub signature: Hash = Hash {}
+}
+
+/// lore_revision_history_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionHistoryEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+}
+
+/// lore_revision_history_entry_event_data_t
+@repr(C)
+pub struct RevisionHistoryEntryEventData {
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub parent: [Hash; 2] = [Hash {}; 2]
+}
+
+/// lore_revision_restore_file_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreFileBeginEventData {
+    pub count: u64 = 0
+}
+
+/// lore_revision_restore_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreFileEventData {
+    pub path: Text = Text {}
+    pub action: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+    pub size: u64 = 0
+    pub is_file: u8 = 0
+    pub is_directory: u8 = 0
+    pub is_module: u8 = 0
+    pub pad_35: [u8; 5] = b"\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_restore_file_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreFileEndEventData {
+    pub count: u64 = 0
+}
+
+/// lore_revision_restore_fragment_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreFragmentBeginEventData {
+    pub fragments: u64 = 0
+}
+
+/// lore_revision_restore_fragment_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreFragmentProgressEventData {
+    pub complete: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_restore_fragment_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreFragmentEndEventData {
+    pub fragments: u64 = 0
+}
+
+/// lore_revision_restore_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreRevisionEventData {
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+}
+
+/// lore_revision_restore_sync_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreSyncBeginEventData {
+    pub count: u64 = 0
+}
+
+/// lore_revision_restore_sync_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionRestoreSyncEndEventData {
+    pub count: u64 = 0
+}
+
+/// lore_revision_resolve_event_data_t
+@repr(C)
+pub struct RevisionResolveEventData {
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub target: u32 = 0
+    pub pad_36: [u8; 4] = b"\x00\x00\x00\x00"
+    pub revision_number: u64 = 0
+    pub revision: Hash = Hash {}
+    pub remote: u8 = 0
+    pub local: u8 = 0
+    pub pad_82: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_sync_target_event_data_t
+@repr(C)
+pub struct RevisionSyncTargetEventData {
+    pub remote: Text = Text {}
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub branch_name: Text = Text {}
+    pub source_revision: Hash = Hash {}
+    pub source_revision_number: u64 = 0
+    pub target_revision: Hash = Hash {}
+    pub target_revision_number: u64 = 0
+    pub is_latest: u8 = 0
+    pub local: u8 = 0
+    pub remote_available: u8 = 0
+    pub remote_authorized: u8 = 0
+    pub remote_unauthenticated: u8 = 0
+    pub pad_149: [u8; 3] = b"\x00\x00\x00"
+}
+
+/// lore_revision_sync_file_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionSyncFileEventData {
+    pub path: Text = Text {}
+    pub size: u64 = 0
+    pub action: u32 = 0
+    pub flag_file: u8 = 0
+    pub pad_29: [u8; 3] = b"\x00\x00\x00"
+}
+
+/// lore_revision_sync_revision_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionSyncRevisionEventData {
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub flag_merge: u8 = 0
+    pub flag_conflict: u8 = 0
+    pub pad_58: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_bisect_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionBisectEventData {
+    pub start_revision_number: u64 = 0
+    pub target_revision_number: u64 = 0
+    pub end_revision_number: u64 = 0
+    pub done: u8 = 0
+    pub pad_25: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_notification_branch_created_event_data_t
+@repr(C) @derive(Copy)
+pub struct NotificationBranchCreatedEventData {
+    pub branch: Context = Context {}
+}
+
+/// lore_notification_branch_deleted_event_data_t
+@repr(C) @derive(Copy)
+pub struct NotificationBranchDeletedEventData {
+    pub branch: Context = Context {}
+}
+
+/// lore_notification_branch_pushed_event_data_t
+@repr(C)
+pub struct NotificationBranchPushedEventData {
+    pub revision: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub branch: Context = Context {}
+    pub user_id: Text = Text {}
+}
+
+/// lore_notification_resource_locked_event_data_t
+@repr(C) @derive(Copy)
+pub struct NotificationResourceLockedEventData {
+    pub user_id: Text = Text {}
+    pub branch: Context = Context {}
+    pub paths: Texts = Texts {}
+}
+
+/// lore_notification_resource_unlocked_event_data_t
+@repr(C) @derive(Copy)
+pub struct NotificationResourceUnlockedEventData {
+    pub user_id: Text = Text {}
+    pub branch: Context = Context {}
+    pub paths: Texts = Texts {}
+}
+
+/// lore_notification_subscribed_event_data_t
+@repr(C) @derive(Copy)
+pub struct NotificationSubscribedEventData {
+    pub repository: Partition = Partition {}
+}
+
+/// lore_notification_unsubscribed_event_data_t
+@repr(C) @derive(Copy)
+pub struct NotificationUnsubscribedEventData {
+    pub repository: Partition = Partition {}
+}
+
+/// lore_shared_store_create_event_data_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreCreateEventData {
+    pub path: Text = Text {}
+}
+
+/// lore_uint8_array_t
+@repr(C) @derive(Copy)
+pub struct Uint8Array {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_shared_store_info_event_data_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreInfoEventData {
+    pub use_automatically: u8 = 0
+    pub pad_1: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub remote_urls: Texts = Texts {}
+    pub paths: Texts = Texts {}
+    pub exists: Uint8Array = Uint8Array {}
+}
+
+/// lore_shared_store_list_item_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreListItem {
+    pub remote_url: Text = Text {}
+    pub store_path: Text = Text {}
+    pub instance_paths: Texts = Texts {}
+    pub instance_ids: InstanceIdArray = InstanceIdArray {}
+}
+
+/// lore_shared_store_list_item_array_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreListItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_shared_store_list_event_data_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreListEventData {
+    pub stores: SharedStoreListItemArray = SharedStoreListItemArray {}
+}
+
+/// lore_link_staged_entry_event_data_t
+@repr(C) @derive(Copy)
+pub struct LinkStagedEntryEventData {
+    pub path: Text = Text {}
+    pub repository: Partition = Partition {}
+    pub staged_file_count: u64 = 0
+}
+
+/// lore_storage_opened_event_data_t
+@repr(C) @derive(Copy)
+pub struct StorageOpenedEventData {
+    pub handle_id: u64 = 0
+}
+
+/// lore_storage_put_item_complete_event_data_t
+@repr(C)
+pub struct StoragePutItemCompleteEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub error: ErrorDetail = ErrorDetail {}
+    pub stored_local: u8 = 0
+    pub stored_remote: u8 = 0
+    pub pad_98: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_storage_get_header_event_data_t
+@repr(C) @derive(Copy)
+pub struct StorageGetHeaderEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub size_content: u64 = 0
+}
+
+/// lore_bytes_t
+@repr(C) @derive(Copy)
+pub struct Bytes {
+    pub ptr: u64 = 0
+    pub len: u64 = 0
+}
+
+/// lore_storage_get_data_event_data_t
+@repr(C)
+pub struct StorageGetDataEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub offset: u64 = 0
+    pub bytes: Bytes = Bytes {}
+}
+
+/// lore_storage_get_item_complete_event_data_t
+@repr(C)
+pub struct StorageGetItemCompleteEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_storage_get_metadata_item_complete_event_data_t
+@repr(C)
+pub struct StorageGetMetadataItemCompleteEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub fragment: Fragment = Fragment {}
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_storage_copy_item_complete_event_data_t
+@repr(C)
+pub struct StorageCopyItemCompleteEventData {
+    pub id: u64 = 0
+    pub source_partition: Partition = Partition {}
+    pub target_partition: Partition = Partition {}
+    pub source_address: Address = Address {}
+    pub target_context: Context = Context {}
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_storage_obliterate_item_complete_event_data_t
+@repr(C)
+pub struct StorageObliterateItemCompleteEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub local_success: u8 = 0
+    pub remote_success: u8 = 0
+    pub local_skipped: u8 = 0
+    pub remote_skipped: u8 = 0
+    pub pad_60: [u8; 4] = b"\x00\x00\x00\x00"
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_storage_upload_item_complete_event_data_t
+@repr(C)
+pub struct StorageUploadItemCompleteEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub already_durable: u8 = 0
+    pub pad_57: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_revision_tree_loaded_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeLoadedEventData {
+    pub handle_id: u64 = 0
+}
+
+/// lore_revision_tree_resolve_path_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeResolvePathCompleteEventData {
+    pub id: u64 = 0
+    pub node_id: u32 = 0
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub error_code: i32 = 0
+}
+
+/// lore_revision_tree_child_event_data_t
+@repr(C)
+pub struct RevisionTreeChildEventData {
+    pub id: u64 = 0
+    pub node_id: u32 = 0
+    pub pad_12: [u8; 4] = b"\x00\x00\x00\x00"
+    pub name: Text = Text {}
+    pub parent_id: u32 = 0
+    pub kind: u32 = 0
+    pub staged_action: u32 = 0
+    pub mode: u16 = 0
+    pub pad_46: [u8; 2] = b"\x00\x00"
+    pub size: u64 = 0
+    pub address: Address = Address {}
+    pub error_code: i32 = 0
+    pub pad_108: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_node_info_event_data_t
+@repr(C)
+pub struct RevisionTreeNodeInfoEventData {
+    pub id: u64 = 0
+    pub node_id: u32 = 0
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub pad_60: [u8; 4] = b"\x00\x00\x00\x00"
+    pub name: Text = Text {}
+    pub parent_id: u32 = 0
+    pub kind: u32 = 0
+    pub staged_action: u32 = 0
+    pub mode: u16 = 0
+    pub pad_94: [u8; 2] = b"\x00\x00"
+    pub size: u64 = 0
+    pub address: Address = Address {}
+    pub file_id: Context = Context {}
+    pub error_code: i32 = 0
+    pub pad_172: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_node_path_event_data_t
+@repr(C)
+pub struct RevisionTreeNodePathEventData {
+    pub id: u64 = 0
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub path: Text = Text {}
+    pub error_code: i32 = 0
+    pub pad_76: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_add_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeAddCompleteEventData {
+    pub entry_id: u64 = 0
+    pub node_id: u32 = 0
+    pub error_code: i32 = 0
+}
+
+/// lore_revision_tree_delete_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeDeleteCompleteEventData {
+    pub entry_id: u64 = 0
+    pub node_count: u64 = 0
+    pub error_code: i32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_modify_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeModifyCompleteEventData {
+    pub entry_id: u64 = 0
+    pub node_id: u32 = 0
+    pub error_code: i32 = 0
+}
+
+/// lore_revision_tree_move_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMoveCompleteEventData {
+    pub entry_id: u64 = 0
+    pub node_id: u32 = 0
+    pub error_code: i32 = 0
+}
+
+/// lore_revision_tree_metadata_set_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataSetCompleteEventData {
+    pub entry_id: u64 = 0
+    pub error_code: i32 = 0
+    pub pad_12: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_metadata_get_complete_event_data_t
+@repr(C)
+pub struct RevisionTreeMetadataGetCompleteEventData {
+    pub entry_id: u64 = 0
+    pub key: Text = Text {}
+    pub value: Metadata = Metadata {}
+    pub error_code: i32 = 0
+    pub pad_84: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_commit_complete_event_data_t
+@repr(C)
+pub struct RevisionTreeCommitCompleteEventData {
+    pub id: u64 = 0
+    pub revision_hash: Hash = Hash {}
+    pub new_tip_hash: Hash = Hash {}
+    pub error_code: i32 = 0
+    pub pad_76: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_close_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeCloseCompleteEventData {
+    pub id: u64 = 0
+    pub error_code: i32 = 0
+    pub pad_12: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_list_children_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeListChildrenBeginEventData {
+    pub id: u64 = 0
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub error_code: i32 = 0
+    pub pad_60: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_info_event_data_t
+@repr(C)
+pub struct RevisionTreeInfoEventData {
+    pub id: u64 = 0
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub parent: [Hash; 2] = [Hash {}; 2]
+    pub creation_timestamp: i64 = 0
+    pub author_identity: Text = Text {}
+    pub metadata_key_count: u32 = 0
+    pub error_code: i32 = 0
+}
+
+/// lore_storage_mutable_load_item_complete_event_data_t
+@repr(C)
+pub struct StorageMutableLoadItemCompleteEventData {
+    pub id: u64 = 0
+    pub value: Hash = Hash {}
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_storage_mutable_store_item_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableStoreItemCompleteEventData {
+    pub id: u64 = 0
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_storage_mutable_compare_and_swap_item_complete_event_data_t
+@repr(C)
+pub struct StorageMutableCompareAndSwapItemCompleteEventData {
+    pub id: u64 = 0
+    pub previous: Hash = Hash {}
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_storage_mutable_list_entry_event_data_t
+@repr(C)
+pub struct StorageMutableListEntryEventData {
+    pub id: u64 = 0
+    pub key: Hash = Hash {}
+    pub value: Hash = Hash {}
+}
+
+/// lore_storage_mutable_list_item_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableListItemCompleteEventData {
+    pub id: u64 = 0
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_eviction_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct EvictionBeginEventData {
+    pub target_fragments: u64 = 0
+}
+
+/// lore_eviction_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct EvictionProgressEventData {
+    pub evicted: u64 = 0
+}
+
+/// lore_eviction_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct EvictionEndEventData {
+    pub total_evicted: u64 = 0
+}
+
+/// lore_compaction_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct CompactionBeginEventData {
+    pub target_bytes: u64 = 0
+}
+
+/// lore_compaction_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct CompactionProgressEventData {
+    pub compacted_bytes: u64 = 0
+}
+
+/// lore_compaction_end_event_data_t
+@repr(C) @derive(Copy)
+pub struct CompactionEndEventData {
+    pub total_compacted_bytes: u64 = 0
+}
+
+/// lore_revision_tree_batch_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeBatchCompleteEventData {
+    pub batch_id: u64 = 0
+    pub error_code: i32 = 0
+    pub pad_12: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_metadata_clear_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataClearCompleteEventData {
+    pub entry_id: u64 = 0
+    pub removed: u8 = 0
+    pub pad_9: [u8; 3] = b"\x00\x00\x00"
+    pub error_code: i32 = 0
+}
+
+/// lore_commit_file_stats_data_t
+@repr(C)
+pub struct CommitFileStatsData {
+    pub added: u64 = 0
+    pub modified: u64 = 0
+    pub deleted: u64 = 0
+    pub moved: u64 = 0
+    pub copied: u64 = 0
+    pub directories_deleted: u64 = 0
+    pub files_read: u64 = 0
+    pub bytes_transferred: u64 = 0
+    pub files: u64 = 0
+    pub file_bytes: u64 = 0
+}
+
+/// lore_fragment_stats_data_t
+@repr(C)
+pub struct FragmentStatsData {
+    pub fragments_produced: u64 = 0
+    pub fragment_content_bytes: u64 = 0
+    pub fragments_deduplicated: u64 = 0
+    pub deduplicated_content_bytes: u64 = 0
+    pub fragments_processed: u64 = 0
+    pub processed_content_bytes: u64 = 0
+    pub data_fragments: u64 = 0
+    pub data_payload_bytes: u64 = 0
+    pub data_content_bytes: u64 = 0
+    pub fragmentlists: u64 = 0
+    pub fragmentlist_payload_bytes: u64 = 0
+    pub no_payload_fragments: u64 = 0
+    pub no_payload_content_bytes: u64 = 0
+    pub local_writes: u64 = 0
+    pub local_metadata_writes: u64 = 0
+    pub local_payload_writes: u64 = 0
+    pub local_payload_bytes: u64 = 0
+    pub remote_writes: u64 = 0
+    pub remote_copy_writes: u64 = 0
+    pub remote_put_writes: u64 = 0
+    pub remote_put_bytes: u64 = 0
+    pub remote_already_durable: u64 = 0
+    pub local_only_writes: u64 = 0
+    pub remote_upload_failed: u64 = 0
+    pub remote_queries: u64 = 0
+    pub remote_query_hits: u64 = 0
+    pub remote_query_unsent_bytes: u64 = 0
+}
+
+/// lore_revision_commit_stats_event_data_t
+@repr(C)
+pub struct RevisionCommitStatsEventData {
+    pub files: CommitFileStatsData = CommitFileStatsData {}
+    pub fragments: FragmentStatsData = FragmentStatsData {}
+}
+
+/// lore_branch_push_stats_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchPushStatsEventData {
+    pub deduplicated: u64 = 0
+    pub copied: u64 = 0
+    pub put: u64 = 0
+}
+
+/// lore_service_status_event_data_t
+@repr(C)
+pub struct ServiceStatusEventData {
+    pub running: u8 = 0
+    pub pad_1: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub binary_path: Text = Text {}
+    pub uptime_ms: u64 = 0
+    pub connection_count: u32 = 0
+    pub swfs_mount_count: u32 = 0
+    pub external_root: Text = Text {}
+    pub external_root_state: u32 = 0
+    pub external_leftovers: u32 = 0
+    pub embedded: u8 = 0
+    pub pad_65: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub mounted_global_data_directories: Texts = Texts {}
+    pub mounted_paths: Texts = Texts {}
+    pub process_id: u32 = 0
+    pub pad_108: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_service_message_event_data_t
+@repr(C) @derive(Copy)
+pub struct ServiceMessageEventData {
+    pub level: u32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    pub message: Text = Text {}
+}
+
+/// lore_auth_pending_event_data_t
+@repr(C) @derive(Copy)
+pub struct AuthPendingEventData {
+    pub elapsed_secs: u64 = 0
+    pub interval_secs: u64 = 0
+    pub remaining_secs: u64 = 0
+}
+
+/// lore_storage_get_fragment_event_data_t
+@repr(C)
+pub struct StorageGetFragmentEventData {
+    pub id: u64 = 0
+    pub address: Address = Address {}
+    pub offset: u64 = 0
+    pub fragment: Fragment = Fragment {}
+    pub bytes: Bytes = Bytes {}
+}
+
+/// lore_file_audit_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileAuditEventData {
+    pub repository: Partition = Partition {}
+    pub revision: Hash = Hash {}
+    pub line_first: u32 = 0
+    pub line_last: u32 = 0
+    pub outcome: u32 = 0
+}
+
+/// lore_repository_instance_delete_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceDeleteBeginEventData {
+    pub instance_id: InstanceId = InstanceId {}
+    pub path: Text = Text {}
+    pub is_swfs: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_repository_instance_delete_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceDeleteProgressEventData {
+    pub phase: u32 = 0
+}
+
+/// lore_repository_instance_delete_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceDeleteCompleteEventData {
+    pub instance_id: InstanceId = InstanceId {}
+}
+
+/// lore_repository_instance_move_begin_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceMoveBeginEventData {
+    pub instance_id: InstanceId = InstanceId {}
+    pub source_path: Text = Text {}
+    pub target_path: Text = Text {}
+}
+
+/// lore_repository_instance_move_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceMoveCompleteEventData {
+    pub instance_id: InstanceId = InstanceId {}
+    pub target_path: Text = Text {}
+}
+
+/// lore_repository_instance_clone_begin_event_data_t
+@repr(C)
+pub struct RepositoryInstanceCloneBeginEventData {
+    pub instance_id: InstanceId = InstanceId {}
+    pub source_path: Text = Text {}
+    pub target_path: Text = Text {}
+    pub method: u32 = 0
+    pub pad_52: [u8; 4] = b"\x00\x00\x00\x00"
+    pub filesystem: Text = Text {}
+    pub mount_point: Text = Text {}
+    pub size: u64 = 0
+    pub file_count: u64 = 0
+    pub available_size: u64 = 0
+    pub reason: Text = Text {}
+}
+
+/// lore_repository_instance_clone_progress_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceCloneProgressEventData {
+    pub phase: u32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    pub path: Text = Text {}
+    pub cloned_directory_count: u64 = 0
+    pub cloned_entry_count: u64 = 0
+    pub copied_file_count: u64 = 0
+}
+
+/// lore_repository_instance_clone_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceCloneCompleteEventData {
+    pub instance_id: InstanceId = InstanceId {}
+    pub target_path: Text = Text {}
+    pub cloned_directory_count: u64 = 0
+    pub cloned_entry_count: u64 = 0
+    pub copied_file_count: u64 = 0
+}
+
+/// lore_revision_graph_branch_event_data_t
+@repr(C)
+pub struct RevisionGraphBranchEventData {
+    pub id: u64 = 0
+    pub location: u32 = 0
+    pub branch: Context = Context {}
+    pub pad_28: [u8; 4] = b"\x00\x00\x00\x00"
+    pub name: Text = Text {}
+    pub category: Text = Text {}
+    pub latest: Hash = Hash {}
+    pub stack: BranchPointArray = BranchPointArray {}
+    pub creator: Text = Text {}
+    pub created: u64 = 0
+    pub protect: u8 = 0
+    pub archived: u8 = 0
+    pub divergent: u8 = 0
+    pub pad_139: [u8; 5] = b"\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_graph_instance_event_data_t
+@repr(C)
+pub struct RevisionGraphInstanceEventData {
+    pub id: u64 = 0
+    pub location: u32 = 0
+    pub instance_id: InstanceId = InstanceId {}
+    pub pad_28: [u8; 4] = b"\x00\x00\x00\x00"
+    pub path: Text = Text {}
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub stale: u8 = 0
+    pub pad_97: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_graph_revision_event_data_t
+@repr(C)
+pub struct RevisionGraphRevisionEventData {
+    pub id: u64 = 0
+    pub location: u32 = 0
+    pub revision_hash: Hash = Hash {}
+    pub pad_44: [u8; 4] = b"\x00\x00\x00\x00"
+    pub revision_number: u64 = 0
+    pub branch: Context = Context {}
+}
+
+/// lore_revision_graph_location_complete_event_data_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphLocationCompleteEventData {
+    pub id: u64 = 0
+    pub location: u32 = 0
+    pub pad_12: [u8; 4] = b"\x00\x00\x00\x00"
+    pub records: u64 = 0
+    pub error: ErrorDetail = ErrorDetail {}
+}
+
+/// lore_revision_graph_branch_metadata_event_data_t
+@repr(C)
+pub struct RevisionGraphBranchMetadataEventData {
+    pub id: u64 = 0
+    pub location: u32 = 0
+    pub branch: Context = Context {}
+    pub pad_28: [u8; 4] = b"\x00\x00\x00\x00"
+    pub key: Text = Text {}
+    pub value: Metadata = Metadata {}
+}
+
+/// lore_revision_graph_branch_synced_event_data_t
+@repr(C)
+pub struct RevisionGraphBranchSyncedEventData {
+    pub id: u64 = 0
+    pub branch: Context = Context {}
+    pub previous_local_latest: Hash = Hash {}
+    pub local_latest: Hash = Hash {}
+}
+
+/// lore_link_pin_side_data_t
+@repr(C)
+pub struct LinkPinSideData {
+    pub branch: Context = Context {}
+    pub revision: Hash = Hash {}
+    pub flags: u32 = 0
+    pub pad_52: [u8; 4] = b"\x00\x00\x00\x00"
+    pub source_path: Text = Text {}
+    pub message: Text = Text {}
+}
+
+/// lore_branch_merge_link_pin_conflict_event_data_t
+@repr(C)
+pub struct BranchMergeLinkPinConflictEventData {
+    pub link_path: Text = Text {}
+    pub repository: Partition = Partition {}
+    pub mine: LinkPinSideData = LinkPinSideData {}
+    pub theirs: LinkPinSideData = LinkPinSideData {}
+}
+
+/// lore_branch_merge_link_pin_resolved_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeLinkPinResolvedEventData {
+    pub link_path: Text = Text {}
+    pub resolution: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_storage_put_stats_event_data_t
+@repr(C)
+pub struct StoragePutStatsEventData {
+    pub items: u64 = 0
+    pub items_failed: u64 = 0
+    pub fragments: FragmentStatsData = FragmentStatsData {}
+}
+
+/// lore_revision_graph_branch_pushed_event_data_t
+@repr(C)
+pub struct RevisionGraphBranchPushedEventData {
+    pub id: u64 = 0
+    pub branch: Context = Context {}
+    pub revision_hash: Hash = Hash {}
+    pub revision_number: u64 = 0
+    pub fast_forward_merged: u8 = 0
+    pub remote_latest: Hash = Hash {}
+    pub local_latest: Hash = Hash {}
+    pub pad_129: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_scope_event_data_t
+@repr(C) @derive(Copy)
+pub struct ScopeEventData {
+    pub id: Context = Context {}
+    pub name: Text = Text {}
+    pub creator: Text = Text {}
+    pub created: u64 = 0
+    pub archived: u8 = 0
+    pub pad_57: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_scope_event_data_t
+@repr(C) @derive(Copy)
+pub struct BranchScopeEventData {
+    pub branch: Context = Context {}
+    pub scope: Context = Context {}
+    pub name: Text = Text {}
+    pub inherited: u8 = 0
+    pub pad_49: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_notification_repository_renamed_event_data_t
+@repr(C) @derive(Copy)
+pub struct NotificationRepositoryRenamedEventData {
+    pub name: Text = Text {}
+    pub previous_name: Text = Text {}
+    pub user_id: Text = Text {}
+}
+
+/// lore_file_unmergeable_event_data_t
+@repr(C) @derive(Copy)
+pub struct FileUnmergeableEventData {
+    pub path: Text = Text {}
+    pub unmergeable: u8 = 0
+    pub pad_17: [u8; 3] = b"\x00\x00\x00"
+    pub source: u32 = 0
+}
+
+// lore_event_id_t
+pub const LORE_EVENT_PROGRESS: u32 = 0
+pub const LORE_EVENT_COMPLETE: u32 = 2
+pub const LORE_EVENT_METADATA: u32 = 3
+pub const LORE_EVENT_LOG: u32 = 4
+pub const LORE_EVENT_END: u32 = 5
+pub const LORE_EVENT_MAINTENANCE: u32 = 6
+pub const LORE_EVENT_AUTH_URL: u32 = 7
+pub const LORE_EVENT_AUTH_USER_INFO: u32 = 8
+pub const LORE_EVENT_AUTH_USER_TOKEN: u32 = 9
+pub const LORE_EVENT_AUTH_IDENTITY: u32 = 10
+pub const LORE_EVENT_BRANCH_CREATE: u32 = 11
+pub const LORE_EVENT_BRANCH_MULTIPLE_INSTANCE: u32 = 12
+pub const LORE_EVENT_BRANCH_ARCHIVE: u32 = 13
+pub const LORE_EVENT_BRANCH_LIST_BEGIN: u32 = 14
+pub const LORE_EVENT_BRANCH_LIST_ENTRY: u32 = 15
+pub const LORE_EVENT_BRANCH_LIST_END: u32 = 16
+pub const LORE_EVENT_BRANCH_MERGE_ABORT_BEGIN: u32 = 17
+pub const LORE_EVENT_BRANCH_MERGE_ABORT_END: u32 = 18
+pub const LORE_EVENT_BRANCH_INFO: u32 = 19
+pub const LORE_EVENT_BRANCH_DIFF_BEGIN: u32 = 20
+pub const LORE_EVENT_BRANCH_DIFF_CHANGE_BEGIN: u32 = 21
+pub const LORE_EVENT_BRANCH_DIFF_CHANGE: u32 = 22
+pub const LORE_EVENT_BRANCH_DIFF_CHANGE_END: u32 = 23
+pub const LORE_EVENT_BRANCH_DIFF_CONFLICT_BEGIN: u32 = 24
+pub const LORE_EVENT_BRANCH_DIFF_CONFLICT: u32 = 25
+pub const LORE_EVENT_BRANCH_DIFF_CONFLICT_END: u32 = 26
+pub const LORE_EVENT_BRANCH_DIFF_END: u32 = 27
+pub const LORE_EVENT_BRANCH_LATEST_LIST_ENTRY: u32 = 28
+pub const LORE_EVENT_BRANCH_MERGE_CONFLICT_FILE: u32 = 29
+pub const LORE_EVENT_BRANCH_MERGE_LINK_SKIPPED: u32 = 30
+pub const LORE_EVENT_BRANCH_MERGE_UNRESOLVE_FILE: u32 = 31
+pub const LORE_EVENT_BRANCH_MERGE_UNRESOLVE_REVISION: u32 = 32
+pub const LORE_EVENT_BRANCH_MERGE_INTO_FILE_BEGIN: u32 = 33
+pub const LORE_EVENT_BRANCH_MERGE_INTO_FILE: u32 = 34
+pub const LORE_EVENT_BRANCH_MERGE_INTO_FILE_END: u32 = 35
+pub const LORE_EVENT_BRANCH_MERGE_INTO_FRAGMENT_BEGIN: u32 = 36
+pub const LORE_EVENT_BRANCH_MERGE_INTO_FRAGMENT_PROGRESS: u32 = 37
+pub const LORE_EVENT_BRANCH_MERGE_INTO_FRAGMENT_END: u32 = 38
+pub const LORE_EVENT_BRANCH_MERGE_INTO_REVISION: u32 = 39
+pub const LORE_EVENT_BRANCH_MERGE_INTO_SYNC_BEGIN: u32 = 40
+pub const LORE_EVENT_BRANCH_MERGE_INTO_SYNC_END: u32 = 41
+pub const LORE_EVENT_BRANCH_MERGE_RESOLVE_FILE: u32 = 42
+pub const LORE_EVENT_BRANCH_MERGE_RESOLVE_REVISION: u32 = 43
+pub const LORE_EVENT_BRANCH_MERGE_START_BEGIN: u32 = 44
+pub const LORE_EVENT_BRANCH_MERGE_START_END: u32 = 45
+pub const LORE_EVENT_CHERRY_PICK_START_BEGIN: u32 = 46
+pub const LORE_EVENT_CHERRY_PICK_START_END: u32 = 47
+pub const LORE_EVENT_CHERRY_PICK_ABORT_BEGIN: u32 = 48
+pub const LORE_EVENT_CHERRY_PICK_ABORT_END: u32 = 49
+pub const LORE_EVENT_CHERRY_PICK_CONFLICT_FILE: u32 = 50
+pub const LORE_EVENT_CHERRY_PICK_UNRESOLVE_FILE: u32 = 51
+pub const LORE_EVENT_CHERRY_PICK_UNRESOLVE_REVISION: u32 = 52
+pub const LORE_EVENT_CHERRY_PICK_RESOLVE_FILE: u32 = 53
+pub const LORE_EVENT_CHERRY_PICK_RESOLVE_REVISION: u32 = 54
+pub const LORE_EVENT_REVERT_START_BEGIN: u32 = 55
+pub const LORE_EVENT_REVERT_START_END: u32 = 56
+pub const LORE_EVENT_REVERT_ABORT_BEGIN: u32 = 57
+pub const LORE_EVENT_REVERT_ABORT_END: u32 = 58
+pub const LORE_EVENT_REVERT_RESOLVE_FILE: u32 = 59
+pub const LORE_EVENT_REVERT_RESOLVE_REVISION: u32 = 60
+pub const LORE_EVENT_REVERT_CONFLICT_FILE: u32 = 61
+pub const LORE_EVENT_REVERT_UNRESOLVE_FILE: u32 = 62
+pub const LORE_EVENT_REVERT_UNRESOLVE_REVISION: u32 = 63
+pub const LORE_EVENT_BRANCH_PROTECT: u32 = 64
+pub const LORE_EVENT_BRANCH_PUSH: u32 = 65
+pub const LORE_EVENT_BRANCH_PUSH_REVISION_UPDATE_BEGIN: u32 = 66
+pub const LORE_EVENT_BRANCH_PUSH_REVISION_UPDATE_END: u32 = 67
+pub const LORE_EVENT_BRANCH_PUSH_FRAGMENT_BEGIN: u32 = 68
+pub const LORE_EVENT_BRANCH_PUSH_FRAGMENT_PROGRESS: u32 = 69
+pub const LORE_EVENT_BRANCH_PUSH_FRAGMENT_END: u32 = 70
+pub const LORE_EVENT_BRANCH_PUSH_BRANCH_CREATE_BEGIN: u32 = 71
+pub const LORE_EVENT_BRANCH_PUSH_BRANCH_CREATE_END: u32 = 72
+pub const LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_BEGIN: u32 = 73
+pub const LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_UPDATE: u32 = 74
+pub const LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END: u32 = 75
+pub const LORE_EVENT_BRANCH_RESET: u32 = 76
+pub const LORE_EVENT_BRANCH_SWITCH_BEGIN: u32 = 77
+pub const LORE_EVENT_BRANCH_SWITCH_END: u32 = 78
+pub const LORE_EVENT_BRANCH_UNPROTECT: u32 = 79
+pub const LORE_EVENT_FILE_INFO: u32 = 80
+pub const LORE_EVENT_FILE_DIFF: u32 = 81
+pub const LORE_EVENT_FILE_HASH: u32 = 82
+pub const LORE_EVENT_FILE_HISTORY: u32 = 83
+pub const LORE_EVENT_FILE_WRITE: u32 = 84
+pub const LORE_EVENT_FILE_OBLITERATE: u32 = 85
+pub const LORE_EVENT_FILE_DUMP: u32 = 86
+pub const LORE_EVENT_FILE_DEPENDENCY_ADD_BEGIN: u32 = 87
+pub const LORE_EVENT_FILE_DEPENDENCY_ADD_ENTRY: u32 = 88
+pub const LORE_EVENT_FILE_DEPENDENCY_ADD_END: u32 = 89
+pub const LORE_EVENT_FILE_DEPENDENCY_REMOVE_BEGIN: u32 = 90
+pub const LORE_EVENT_FILE_DEPENDENCY_REMOVE_ENTRY: u32 = 91
+pub const LORE_EVENT_FILE_DEPENDENCY_REMOVE_END: u32 = 92
+pub const LORE_EVENT_FILE_DEPENDENCY_LIST_BEGIN: u32 = 93
+pub const LORE_EVENT_FILE_DEPENDENCY_LIST_FILE: u32 = 94
+pub const LORE_EVENT_FILE_DEPENDENCY_LIST_ENTRY: u32 = 95
+pub const LORE_EVENT_FILE_DEPENDENCY_LIST_FILE_END: u32 = 96
+pub const LORE_EVENT_FILE_DEPENDENCY_LIST_END: u32 = 97
+pub const LORE_EVENT_FILE_RESET_BEGIN: u32 = 98
+pub const LORE_EVENT_FILE_RESET_PROGRESS: u32 = 99
+pub const LORE_EVENT_FILE_RESET_END: u32 = 100
+pub const LORE_EVENT_FILE_RESET_FILE: u32 = 101
+pub const LORE_EVENT_FILTER_EXCLUDE: u32 = 102
+pub const LORE_EVENT_FILE_STAGE_BEGIN: u32 = 103
+pub const LORE_EVENT_FILE_STAGE_PROGRESS: u32 = 104
+pub const LORE_EVENT_FILE_STAGE_END: u32 = 105
+pub const LORE_EVENT_FILE_STAGE_REVISION: u32 = 106
+pub const LORE_EVENT_FILE_STAGE_FILE: u32 = 107
+pub const LORE_EVENT_FILE_UNSTAGE_BEGIN: u32 = 108
+pub const LORE_EVENT_FILE_UNSTAGE_PROGRESS: u32 = 109
+pub const LORE_EVENT_FILE_UNSTAGE_END: u32 = 110
+pub const LORE_EVENT_FILE_UNSTAGE_REVISION: u32 = 111
+pub const LORE_EVENT_FILE_UNSTAGE_FILE: u32 = 112
+pub const LORE_EVENT_FRAGMENT_WRITE: u32 = 113
+pub const LORE_EVENT_LAYER_ADD: u32 = 114
+pub const LORE_EVENT_LAYER_ENTRY: u32 = 115
+pub const LORE_EVENT_LAYER_REMOVE: u32 = 116
+pub const LORE_EVENT_LAYER_STAGED_ENTRY: u32 = 117
+pub const LORE_EVENT_LINK_BRANCH_CREATE: u32 = 118
+pub const LORE_EVENT_LINK_CHANGE: u32 = 119
+pub const LORE_EVENT_LINK_ENTRY: u32 = 120
+pub const LORE_EVENT_LINK_INFO: u32 = 121
+pub const LORE_EVENT_LOCK_FILE_ACQUIRE_BEGIN: u32 = 122
+pub const LORE_EVENT_LOCK_FILE_ACQUIRE: u32 = 123
+pub const LORE_EVENT_LOCK_FILE_STATUS_BEGIN: u32 = 124
+pub const LORE_EVENT_LOCK_FILE_STATUS: u32 = 125
+pub const LORE_EVENT_LOCK_FILE_QUERY_BEGIN: u32 = 126
+pub const LORE_EVENT_LOCK_FILE_QUERY: u32 = 127
+pub const LORE_EVENT_LOCK_FILE_RELEASE_BEGIN: u32 = 128
+pub const LORE_EVENT_LOCK_FILE_RELEASE: u32 = 129
+pub const LORE_EVENT_METADATA_CLEAR_FILE: u32 = 130
+pub const LORE_EVENT_METADATA_CLEAR_REVISION: u32 = 131
+pub const LORE_EVENT_PATH_IGNORE: u32 = 132
+pub const LORE_EVENT_REPOSITORY_CREATE: u32 = 133
+pub const LORE_EVENT_REPOSITORY_CLONE_BEGIN: u32 = 134
+pub const LORE_EVENT_REPOSITORY_CLONE_PROGRESS: u32 = 135
+pub const LORE_EVENT_REPOSITORY_CLONE_END: u32 = 136
+pub const LORE_EVENT_DEPENDENCY_RESOLVE_BEGIN: u32 = 137
+pub const LORE_EVENT_DEPENDENCY_RESOLVE_ITEM: u32 = 138
+pub const LORE_EVENT_DEPENDENCY_RESOLVE_END: u32 = 139
+pub const LORE_EVENT_REPOSITORY_DATA: u32 = 140
+pub const LORE_EVENT_REPOSITORY_CONFIG_GET: u32 = 141
+pub const LORE_EVENT_REPOSITORY_DUMP_BEGIN: u32 = 142
+pub const LORE_EVENT_REPOSITORY_DUMP_END: u32 = 143
+pub const LORE_EVENT_REPOSITORY_LIST_ENTRY: u32 = 144
+pub const LORE_EVENT_REPOSITORY_INSTANCE: u32 = 145
+pub const LORE_EVENT_REPOSITORY_VERIFY_STATE_BEGIN: u32 = 146
+pub const LORE_EVENT_REPOSITORY_VERIFY_STATE_END: u32 = 147
+pub const LORE_EVENT_REPOSITORY_VERIFY_FRAGMENT: u32 = 148
+pub const LORE_EVENT_REPOSITORY_VERIFY_FRAGMENT_MATCH: u32 = 149
+pub const LORE_EVENT_REPOSITORY_VERIFY_FRAGMENT_REMOTE: u32 = 150
+pub const LORE_EVENT_REPOSITORY_STATE_DUMP: u32 = 151
+pub const LORE_EVENT_REPOSITORY_STATE_DUMP_NODE: u32 = 152
+pub const LORE_EVENT_REPOSITORY_STATUS_REVISION: u32 = 153
+pub const LORE_EVENT_REPOSITORY_STATUS_FILE: u32 = 154
+pub const LORE_EVENT_REPOSITORY_STATUS_COUNT: u32 = 155
+pub const LORE_EVENT_REPOSITORY_STATUS_SUMMARY: u32 = 156
+pub const LORE_EVENT_REPOSITORY_STORE_IMMUTABLE_QUERY: u32 = 157
+pub const LORE_EVENT_REVISION_COMMIT_BEGIN: u32 = 158
+pub const LORE_EVENT_REVISION_COMMIT_PROGRESS: u32 = 159
+pub const LORE_EVENT_REVISION_COMMIT_END: u32 = 160
+pub const LORE_EVENT_REVISION_COMMIT_REVISION: u32 = 161
+pub const LORE_EVENT_REVISION_INFO: u32 = 162
+pub const LORE_EVENT_REVISION_INFO_DELTA: u32 = 163
+pub const LORE_EVENT_REVISION_DIFF_FILE: u32 = 164
+pub const LORE_EVENT_REVISION_FIND: u32 = 165
+pub const LORE_EVENT_REVISION_HISTORY: u32 = 166
+pub const LORE_EVENT_REVISION_HISTORY_ENTRY: u32 = 167
+pub const LORE_EVENT_REVISION_RESTORE_FILE_BEGIN: u32 = 168
+pub const LORE_EVENT_REVISION_RESTORE_FILE: u32 = 169
+pub const LORE_EVENT_REVISION_RESTORE_FILE_END: u32 = 170
+pub const LORE_EVENT_REVISION_RESTORE_FRAGMENT_BEGIN: u32 = 171
+pub const LORE_EVENT_REVISION_RESTORE_FRAGMENT_PROGRESS: u32 = 172
+pub const LORE_EVENT_REVISION_RESTORE_FRAGMENT_END: u32 = 173
+pub const LORE_EVENT_REVISION_RESTORE_REVISION: u32 = 174
+pub const LORE_EVENT_REVISION_RESTORE_SYNC_BEGIN: u32 = 175
+pub const LORE_EVENT_REVISION_RESTORE_SYNC_END: u32 = 176
+pub const LORE_EVENT_REVISION_RESOLVE: u32 = 177
+pub const LORE_EVENT_REVISION_SYNC_TARGET: u32 = 178
+pub const LORE_EVENT_REVISION_SYNC_FILE: u32 = 179
+pub const LORE_EVENT_REVISION_SYNC_PROGRESS: u32 = 180
+pub const LORE_EVENT_REVISION_SYNC_REVISION: u32 = 181
+pub const LORE_EVENT_REVISION_BISECT: u32 = 182
+pub const LORE_EVENT_NOTIFICATION_BRANCH_CREATED: u32 = 183
+pub const LORE_EVENT_NOTIFICATION_BRANCH_DELETED: u32 = 184
+pub const LORE_EVENT_NOTIFICATION_BRANCH_PUSHED: u32 = 185
+pub const LORE_EVENT_NOTIFICATION_RESOURCE_LOCKED: u32 = 186
+pub const LORE_EVENT_NOTIFICATION_RESOURCE_UNLOCKED: u32 = 187
+pub const LORE_EVENT_NOTIFICATION_SUBSCRIBED: u32 = 188
+pub const LORE_EVENT_NOTIFICATION_UNSUBSCRIBED: u32 = 189
+pub const LORE_EVENT_SHARED_STORE_CREATE: u32 = 190
+pub const LORE_EVENT_SHARED_STORE_INFO: u32 = 191
+pub const LORE_EVENT_SHARED_STORE_LIST: u32 = 192
+pub const LORE_EVENT_LINK_STAGED_ENTRY: u32 = 193
+pub const LORE_EVENT_STORAGE_OPENED: u32 = 194
+pub const LORE_EVENT_STORAGE_PUT_ITEM_COMPLETE: u32 = 195
+pub const LORE_EVENT_STORAGE_GET_HEADER: u32 = 196
+pub const LORE_EVENT_STORAGE_GET_DATA: u32 = 197
+pub const LORE_EVENT_STORAGE_GET_ITEM_COMPLETE: u32 = 198
+pub const LORE_EVENT_STORAGE_GET_METADATA_ITEM_COMPLETE: u32 = 199
+pub const LORE_EVENT_STORAGE_COPY_ITEM_COMPLETE: u32 = 200
+pub const LORE_EVENT_STORAGE_OBLITERATE_ITEM_COMPLETE: u32 = 201
+pub const LORE_EVENT_STORAGE_UPLOAD_ITEM_COMPLETE: u32 = 202
+pub const LORE_EVENT_REVISION_TREE_LOADED: u32 = 203
+pub const LORE_EVENT_REVISION_TREE_RESOLVE_PATH_COMPLETE: u32 = 204
+pub const LORE_EVENT_REVISION_TREE_CHILD: u32 = 205
+pub const LORE_EVENT_REVISION_TREE_NODE_INFO: u32 = 206
+pub const LORE_EVENT_REVISION_TREE_NODE_PATH: u32 = 207
+pub const LORE_EVENT_REVISION_TREE_ADD_COMPLETE: u32 = 208
+pub const LORE_EVENT_REVISION_TREE_DELETE_COMPLETE: u32 = 209
+pub const LORE_EVENT_REVISION_TREE_MODIFY_COMPLETE: u32 = 210
+pub const LORE_EVENT_REVISION_TREE_MOVE_COMPLETE: u32 = 211
+pub const LORE_EVENT_REVISION_TREE_METADATA_SET_COMPLETE: u32 = 212
+pub const LORE_EVENT_REVISION_TREE_METADATA_GET_COMPLETE: u32 = 213
+pub const LORE_EVENT_REVISION_TREE_COMMIT_COMPLETE: u32 = 214
+pub const LORE_EVENT_REVISION_TREE_CLOSE_COMPLETE: u32 = 215
+pub const LORE_EVENT_REVISION_TREE_LIST_CHILDREN_BEGIN: u32 = 216
+pub const LORE_EVENT_REVISION_TREE_INFO: u32 = 217
+pub const LORE_EVENT_STORAGE_MUTABLE_LOAD_ITEM_COMPLETE: u32 = 218
+pub const LORE_EVENT_STORAGE_MUTABLE_STORE_ITEM_COMPLETE: u32 = 219
+pub const LORE_EVENT_STORAGE_MUTABLE_COMPARE_AND_SWAP_ITEM_COMPLETE: u32 = 220
+pub const LORE_EVENT_STORAGE_MUTABLE_LIST_ENTRY: u32 = 221
+pub const LORE_EVENT_STORAGE_MUTABLE_LIST_ITEM_COMPLETE: u32 = 222
+pub const LORE_EVENT_EVICTION_BEGIN: u32 = 223
+pub const LORE_EVENT_EVICTION_PROGRESS: u32 = 224
+pub const LORE_EVENT_EVICTION_END: u32 = 225
+pub const LORE_EVENT_COMPACTION_BEGIN: u32 = 226
+pub const LORE_EVENT_COMPACTION_PROGRESS: u32 = 227
+pub const LORE_EVENT_COMPACTION_END: u32 = 228
+pub const LORE_EVENT_REVISION_TREE_BATCH_COMPLETE: u32 = 229
+pub const LORE_EVENT_REVISION_TREE_METADATA_CLEAR_COMPLETE: u32 = 230
+pub const LORE_EVENT_REVISION_COMMIT_STATS: u32 = 231
+pub const LORE_EVENT_BRANCH_PUSH_STATS: u32 = 232
+pub const LORE_EVENT_SERVICE_STATUS: u32 = 233
+pub const LORE_EVENT_SERVICE_MESSAGE: u32 = 234
+pub const LORE_EVENT_AUTH_PENDING: u32 = 235
+pub const LORE_EVENT_STORAGE_GET_FRAGMENT: u32 = 236
+pub const LORE_EVENT_FILE_AUDIT: u32 = 237
+pub const LORE_EVENT_REPOSITORY_INSTANCE_DELETE_BEGIN: u32 = 238
+pub const LORE_EVENT_REPOSITORY_INSTANCE_DELETE_PROGRESS: u32 = 239
+pub const LORE_EVENT_REPOSITORY_INSTANCE_DELETE_COMPLETE: u32 = 240
+pub const LORE_EVENT_REPOSITORY_INSTANCE_MOVE_BEGIN: u32 = 241
+pub const LORE_EVENT_REPOSITORY_INSTANCE_MOVE_COMPLETE: u32 = 242
+pub const LORE_EVENT_REPOSITORY_INSTANCE_CLONE_BEGIN: u32 = 243
+pub const LORE_EVENT_REPOSITORY_INSTANCE_CLONE_PROGRESS: u32 = 244
+pub const LORE_EVENT_REPOSITORY_INSTANCE_CLONE_COMPLETE: u32 = 245
+pub const LORE_EVENT_REVISION_GRAPH_BRANCH: u32 = 246
+pub const LORE_EVENT_REVISION_GRAPH_INSTANCE: u32 = 247
+pub const LORE_EVENT_REVISION_GRAPH_REVISION: u32 = 248
+pub const LORE_EVENT_REVISION_GRAPH_LOCATION_COMPLETE: u32 = 249
+pub const LORE_EVENT_REVISION_GRAPH_BRANCH_METADATA: u32 = 250
+pub const LORE_EVENT_REVISION_GRAPH_BRANCH_SYNCED: u32 = 251
+pub const LORE_EVENT_BRANCH_MERGE_LINK_PIN_CONFLICT: u32 = 252
+pub const LORE_EVENT_BRANCH_MERGE_LINK_PIN_RESOLVED: u32 = 253
+pub const LORE_EVENT_STORAGE_PUT_STATS: u32 = 254
+pub const LORE_EVENT_REVISION_GRAPH_BRANCH_PUSHED: u32 = 255
+pub const LORE_EVENT_SCOPE_CREATE: u32 = 256
+pub const LORE_EVENT_SCOPE_INFO: u32 = 257
+pub const LORE_EVENT_SCOPE_RENAME: u32 = 258
+pub const LORE_EVENT_SCOPE_ARCHIVE: u32 = 259
+pub const LORE_EVENT_BRANCH_SCOPE: u32 = 260
+pub const LORE_EVENT_NOTIFICATION_REPOSITORY_RENAMED: u32 = 261
+pub const LORE_EVENT_FILE_UNMERGEABLE: u32 = 262
+
+/// lore_event_t
+@repr(C)
+pub struct EventData {
+    pub tag: u32 = 0
+    pub pad_4: [u8; 4] = b"\x00\x00\x00\x00"
+    // SKIP lore_event_t anonymous union members. The tag selects the active member.
+    pub payload: [u64; 37] = [0; 37]
+}
+
+/// lore_global_args_t
 @repr(C)
 pub struct Globals {
     pub repository_path: Text = Text {}
@@ -37,23 +3049,23 @@ pub struct Globals {
     pub local: u8 = 0
     pub remote: u8 = 0
     pub dry_run: u8 = 0
-    pub pad_a: [u8; 3] = b"\x00\x00\x00"
+    pub pad_69: [u8; 3] = b"\x00\x00\x00"
     pub max_connections: u32 = 0
     pub search_limit: u32 = 0
     pub search_nearest: u8 = 0
     pub no_gc: u8 = 0
     pub in_memory: u8 = 0
     pub no_background_flush: u8 = 0
-    pub pad_b: u32 = 0
+    pub pad_84: [u8; 4] = b"\x00\x00\x00\x00"
     pub file_count_limit: u64 = 0
     pub file_size_limit: u64 = 0
     pub compress_task_limit: u64 = 0
     pub store_keep_alive: u8 = 0
-    pub pad_c: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub pad_113: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
     pub store_keep_alive_seconds: u64 = 0
     pub sync_data: u8 = 0
     pub cache: u8 = 0
-    pub pad_d: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub pad_130: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
     pub identity_token: Text = Text {}
     pub access_token: Text = Text {}
     pub stats: u32 = 0
@@ -63,10 +3075,639 @@ pub struct Globals {
     pub trust_remote: u8 = 0
     pub fast_flush: u8 = 0
     pub no_block: u8 = 0
-    pub pad_e: u8 = 0
+    pub pad_191: [u8; 1] = b"\x00"
 }
 
-/// `lore_repository_create_args_t`.
+/// lore_auth_user_info_args_t
+@repr(C) @derive(Copy)
+pub struct AuthUserInfoArgs {
+    pub user_ids: Texts = Texts {}
+}
+
+/// lore_event_callback_config_t
+@repr(C) @derive(Copy)
+pub struct Callback {
+    pub context: u64 = 0
+    pub func: std.ffi.CFn<fn(std.ffi.Ptr<EventData>, u64) -> ()>
+}
+
+/// lore_auth_login_with_token_args_t
+@repr(C)
+pub struct AuthLoginWithTokenArgs {
+    pub remote_url: Text = Text {}
+    pub token: Text = Text {}
+    pub token_type: Text = Text {}
+    pub auth_url: Text = Text {}
+    pub client_id: Text = Text {}
+    pub client_secret: Text = Text {}
+}
+
+/// lore_auth_list_args_t
+@repr(C) @derive(Copy)
+pub struct AuthListArgs {
+    pub with_token: u8 = 0
+}
+
+/// lore_auth_logout_args_t
+@repr(C) @derive(Copy)
+pub struct AuthLogoutArgs {
+    pub auth_url: Text = Text {}
+    pub resource: Text = Text {}
+    pub user_id: Text = Text {}
+}
+
+/// lore_auth_clear_args_t
+@repr(C) @derive(Copy)
+pub struct AuthClearArgs {
+    pub _unused: u8 = 0
+}
+
+/// lore_auth_local_user_info_args_t
+@repr(C) @derive(Copy)
+pub struct AuthLocalUserInfoArgs {
+    pub auth_endpoint: Text = Text {}
+    pub user_ids: Texts = Texts {}
+    pub with_identity_token: u8 = 0
+    pub with_access_token: u8 = 0
+    pub with_claims: u8 = 0
+    pub pad_35: [u8; 5] = b"\x00\x00\x00\x00\x00"
+}
+
+/// lore_auth_login_interactive_args_t
+@repr(C) @derive(Copy)
+pub struct AuthLoginInteractiveArgs {
+    pub remote_url: Text = Text {}
+    pub no_browser: u8 = 0
+    pub reuse_session: u8 = 0
+    pub pad_18: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_create_args_t
+@repr(C) @derive(Copy)
+pub struct BranchCreateArgs {
+    pub branch: Text = Text {}
+    pub category: Text = Text {}
+    pub id: Text = Text {}
+    pub scope: Text = Text {}
+}
+
+/// lore_branch_info_args_t
+@repr(C) @derive(Copy)
+pub struct BranchInfoArgs {
+    pub branch: Text = Text {}
+    pub link: Text = Text {}
+}
+
+/// lore_branch_diff_args_t
+@repr(C) @derive(Copy)
+pub struct BranchDiffArgs {
+    pub source: Text = Text {}
+    pub target: Text = Text {}
+    pub path: Text = Text {}
+    pub auto_resolve: u8 = 0
+    pub file_diff: u8 = 0
+    pub pad_50: [u8; 2] = b"\x00\x00"
+    pub context_lines: u32 = 0
+    pub ignore_whitespace_eol: u8 = 0
+    pub ignore_whitespace_inline: u8 = 0
+    pub pad_58: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_protect_args_t
+@repr(C) @derive(Copy)
+pub struct BranchProtectArgs {
+    pub branch: Text = Text {}
+}
+
+/// lore_branch_unprotect_args_t
+@repr(C) @derive(Copy)
+pub struct BranchUnprotectArgs {
+    pub branch: Text = Text {}
+}
+
+/// lore_branch_archive_args_t
+@repr(C) @derive(Copy)
+pub struct BranchArchiveArgs {
+    pub branch: Text = Text {}
+    pub layer: Text = Text {}
+    pub include_layers: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub link: Text = Text {}
+    pub include_links: u8 = 0
+    pub pad_57: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_list_args_t
+@repr(C) @derive(Copy)
+pub struct BranchListArgs {
+    pub archived: u8 = 0
+}
+
+/// lore_branch_merge_abort_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeAbortArgs {
+    pub link: Text = Text {}
+    pub ignore_links: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_merge_conflicts_list_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeConflictsListArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_branch_merge_unresolve_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeUnresolveArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_branch_merge_into_args_t
+@repr(C)
+pub struct BranchMergeIntoArgs {
+    pub branch: Text = Text {}
+    pub branch_id: Context = Context {}
+    pub message: Text = Text {}
+    pub link: Text = Text {}
+    pub ignore_links: u8 = 0
+    pub pad_65: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub inherit_metadata: Texts = Texts {}
+}
+
+/// lore_branch_merge_resolve_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeResolveArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_branch_merge_resolve_mine_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeResolveMineArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_branch_merge_resolve_theirs_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeResolveTheirsArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_branch_merge_restart_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMergeRestartArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_branch_merge_start_args_t
+@repr(C)
+pub struct BranchMergeStartArgs {
+    pub branch: Text = Text {}
+    pub message: Text = Text {}
+    pub no_commit: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub link: Text = Text {}
+    pub ignore_links: u8 = 0
+    pub pad_57: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub inherit_metadata: Texts = Texts {}
+    pub link_paths: Texts = Texts {}
+    pub link_messages: Texts = Texts {}
+}
+
+/// lore_branch_switch_args_t
+@repr(C) @derive(Copy)
+pub struct BranchSwitchArgs {
+    pub branch: Text = Text {}
+    pub revision: Text = Text {}
+    pub reset: u8 = 0
+    pub bare: u8 = 0
+    pub pad_34: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_reset_args_t
+@repr(C) @derive(Copy)
+pub struct BranchResetArgs {
+    pub revision: Text = Text {}
+    pub branch: Text = Text {}
+}
+
+/// lore_branch_latest_list_args_t
+@repr(C) @derive(Copy)
+pub struct BranchLatestListArgs {
+    pub branch: Text = Text {}
+    pub limit: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_branch_push_args_t
+@repr(C) @derive(Copy)
+pub struct BranchPushArgs {
+    pub branch: Text = Text {}
+    pub fast_forward_merge: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_branch_metadata_get_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMetadataGetArgs {
+    pub branch: Text = Text {}
+    pub key: Text = Text {}
+}
+
+/// lore_metadata_type_array_t
+@repr(C) @derive(Copy)
+pub struct MetadataTypeArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_branch_metadata_set_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMetadataSetArgs {
+    pub branch: Text = Text {}
+    pub keys: Texts = Texts {}
+    pub values: Texts = Texts {}
+    pub formats: MetadataTypeArray = MetadataTypeArray {}
+}
+
+/// lore_branch_metadata_clear_args_t
+@repr(C) @derive(Copy)
+pub struct BranchMetadataClearArgs {
+    pub branch: Text = Text {}
+    pub keys: Texts = Texts {}
+}
+
+/// lore_file_info_args_t
+@repr(C) @derive(Copy)
+pub struct FileInfoArgs {
+    pub paths: Texts = Texts {}
+    pub revision: Text = Text {}
+    pub local: u8 = 0
+    pub filtered: u8 = 0
+    pub pad_34: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_file_diff_args_t
+@repr(C) @derive(Copy)
+pub struct FileDiffArgs {
+    pub paths: Texts = Texts {}
+    pub source_revision: Text = Text {}
+    pub target_revision: Text = Text {}
+    pub diff3: u8 = 0
+    pub pad_49: [u8; 3] = b"\x00\x00\x00"
+    pub context_lines: u32 = 0
+    pub ignore_whitespace_eol: u8 = 0
+    pub ignore_whitespace_inline: u8 = 0
+    pub pad_58: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_file_hash_args_t
+@repr(C) @derive(Copy)
+pub struct FileHashArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_file_history_args_t
+@repr(C) @derive(Copy)
+pub struct FileHistoryArgs {
+    pub path: Text = Text {}
+    pub revision: Text = Text {}
+    pub branch: Text = Text {}
+    pub length: u32 = 0
+    pub depth: u32 = 0
+}
+
+/// lore_file_audit_args_t
+@repr(C) @derive(Copy)
+pub struct FileAuditArgs {
+    pub path: Text = Text {}
+    pub revision: Text = Text {}
+    pub max_revisions: u32 = 0
+    pub no_ignore_space_at_eol: u8 = 0
+    pub ignore_space_change: u8 = 0
+    pub pad_38: [u8; 2] = b"\x00\x00"
+}
+
+/// lore_file_metadata_clear_args_t
+@repr(C) @derive(Copy)
+pub struct FileMetadataClearArgs {
+    pub path: Text = Text {}
+}
+
+/// lore_file_metadata_get_args_t
+@repr(C) @derive(Copy)
+pub struct FileMetadataGetArgs {
+    pub revision: Text = Text {}
+    pub path: Text = Text {}
+    pub key: Text = Text {}
+}
+
+/// lore_file_metadata_list_args_t
+@repr(C) @derive(Copy)
+pub struct FileMetadataListArgs {
+    pub path: Text = Text {}
+    pub revision: Text = Text {}
+}
+
+/// lore_uint32_array_t
+@repr(C) @derive(Copy)
+pub struct Uint32Array {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_file_metadata_set_args_t
+@repr(C)
+pub struct FileMetadataSetArgs {
+    pub paths: Texts = Texts {}
+    pub keys: Texts = Texts {}
+    pub values: Texts = Texts {}
+    pub formats: MetadataTypeArray = MetadataTypeArray {}
+    pub entries: Uint32Array = Uint32Array {}
+}
+
+/// lore_file_unmergeable_set_args_t
+@repr(C) @derive(Copy)
+pub struct FileUnmergeableSetArgs {
+    pub paths: Texts = Texts {}
+    pub decision: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_file_unmergeable_show_args_t
+@repr(C) @derive(Copy)
+pub struct FileUnmergeableShowArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_file_reset_args_t
+@repr(C) @derive(Copy)
+pub struct FileResetArgs {
+    pub paths: Texts = Texts {}
+    pub revision: Text = Text {}
+    pub purge: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_file_reset_to_last_merged_args_t
+@repr(C) @derive(Copy)
+pub struct FileResetToLastMergedArgs {
+    pub paths: Texts = Texts {}
+    pub branch: Text = Text {}
+    pub purge: u8 = 0
+    pub pad_33: [u8; 3] = b"\x00\x00\x00"
+    pub merge_side: u32 = 0
+}
+
+/// lore_file_stage_args_t
+@repr(C) @derive(Copy)
+pub struct StageArgs {
+    pub paths: Texts = Texts {}
+    pub case_change: u32 = 0
+    pub scan: u8 = 0
+    pub pad_21: [u8; 3] = b"\x00\x00\x00"
+}
+
+/// lore_file_stage_merge_args_t
+@repr(C) @derive(Copy)
+pub struct FileStageMergeArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_file_stage_move_args_t
+@repr(C) @derive(Copy)
+pub struct FileStageMoveArgs {
+    pub from_path: Text = Text {}
+    pub to_path: Text = Text {}
+}
+
+/// lore_file_dirty_args_t
+@repr(C) @derive(Copy)
+pub struct FileDirtyArgs {
+    pub paths: Texts = Texts {}
+    pub check_dirty: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_file_dirty_move_args_t
+@repr(C) @derive(Copy)
+pub struct FileDirtyMoveArgs {
+    pub from_path: Text = Text {}
+    pub to_path: Text = Text {}
+}
+
+/// lore_file_dirty_copy_args_t
+@repr(C) @derive(Copy)
+pub struct FileDirtyCopyArgs {
+    pub from_path: Text = Text {}
+    pub to_path: Text = Text {}
+}
+
+/// lore_file_unstage_args_t
+@repr(C) @derive(Copy)
+pub struct FileUnstageArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_file_write_args_t
+@repr(C) @derive(Copy)
+pub struct FileWriteArgs {
+    pub address: Text = Text {}
+    pub path: Text = Text {}
+    pub revision: Text = Text {}
+    pub output: Text = Text {}
+}
+
+/// lore_file_obliterate_args_t
+@repr(C) @derive(Copy)
+pub struct FileObliterateArgs {
+    pub address: Text = Text {}
+    pub path: Text = Text {}
+}
+
+/// lore_file_dump_args_t
+@repr(C) @derive(Copy)
+pub struct FileDumpArgs {
+    pub address: Text = Text {}
+    pub path: Text = Text {}
+}
+
+/// lore_file_dependency_add_args_t
+@repr(C)
+pub struct FileDependencyAddArgs {
+    pub paths: Texts = Texts {}
+    pub dependencies: Texts = Texts {}
+    pub tags: Texts = Texts {}
+    pub dep_counts: Uint32Array = Uint32Array {}
+    pub tag_counts: Uint32Array = Uint32Array {}
+    pub force: u8 = 0
+    pub pad_81: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_file_dependency_remove_args_t
+@repr(C)
+pub struct FileDependencyRemoveArgs {
+    pub paths: Texts = Texts {}
+    pub dependencies: Texts = Texts {}
+    pub tags: Texts = Texts {}
+    pub dep_counts: Uint32Array = Uint32Array {}
+    pub tag_counts: Uint32Array = Uint32Array {}
+}
+
+/// lore_file_dependency_list_args_t
+@repr(C) @derive(Copy)
+pub struct FileDependencyListArgs {
+    pub paths: Texts = Texts {}
+    pub revision: Text = Text {}
+    pub recursive: u8 = 0
+    pub reverse: u8 = 0
+    pub pad_34: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub tags: Texts = Texts {}
+    pub depth_limit: u32 = 0
+    pub pad_60: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_lock_file_acquire_args_t
+@repr(C) @derive(Copy)
+pub struct LockFileAcquireArgs {
+    pub paths: Texts = Texts {}
+    pub branch: Text = Text {}
+}
+
+/// lore_lock_file_status_args_t
+@repr(C) @derive(Copy)
+pub struct LockFileStatusArgs {
+    pub paths: Texts = Texts {}
+    pub branch: Text = Text {}
+}
+
+/// lore_lock_file_query_args_t
+@repr(C) @derive(Copy)
+pub struct LockFileQueryArgs {
+    pub branch: Text = Text {}
+    pub owner: Text = Text {}
+    pub path: Text = Text {}
+}
+
+/// lore_lock_file_release_args_t
+@repr(C) @derive(Copy)
+pub struct LockFileReleaseArgs {
+    pub paths: Texts = Texts {}
+    pub branch: Text = Text {}
+    pub owner: Text = Text {}
+    pub owner_id: Text = Text {}
+}
+
+/// lore_scope_create_args_t
+@repr(C) @derive(Copy)
+pub struct ScopeCreateArgs {
+    pub name: Text = Text {}
+    pub id: Text = Text {}
+}
+
+/// lore_scope_info_args_t
+@repr(C) @derive(Copy)
+pub struct ScopeInfoArgs {
+    pub scope: Text = Text {}
+}
+
+/// lore_scope_rename_args_t
+@repr(C) @derive(Copy)
+pub struct ScopeRenameArgs {
+    pub id: Text = Text {}
+    pub name: Text = Text {}
+}
+
+/// lore_scope_archive_args_t
+@repr(C) @derive(Copy)
+pub struct ScopeArchiveArgs {
+    pub id: Text = Text {}
+}
+
+/// lore_link_add_args_t
+@repr(C)
+pub struct LinkAddArgs {
+    pub link: Text = Text {}
+    pub link_path: Text = Text {}
+    pub source_path: Text = Text {}
+    pub pin: Text = Text {}
+    pub disable_branching: u8 = 0
+    pub pad_65: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_link_remove_args_t
+@repr(C) @derive(Copy)
+pub struct LinkRemoveArgs {
+    pub link_path: Text = Text {}
+}
+
+/// lore_link_info_args_t
+@repr(C) @derive(Copy)
+pub struct LinkInfoArgs {
+    pub link_path: Text = Text {}
+}
+
+/// lore_link_list_args_t
+@repr(C) @derive(Copy)
+pub struct LinkListArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_link_list_staged_args_t
+@repr(C) @derive(Copy)
+pub struct LinkListStagedArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_link_update_args_t
+@repr(C) @derive(Copy)
+pub struct LinkUpdateArgs {
+    pub link_path: Text = Text {}
+    pub pin: Text = Text {}
+}
+
+/// lore_repository_clone_args_t
+@repr(C)
+pub struct RepositoryCloneArgs {
+    pub repository_url: Text = Text {}
+    pub revision: Text = Text {}
+    pub view: Text = Text {}
+    pub bare: u8 = 0
+    pub direct_file_write: u8 = 0
+    pub pad_50: [u8; 2] = b"\x00\x00"
+    pub vfs: u32 = 0
+    pub layer: Text = Text {}
+    pub layer_metadata: Text = Text {}
+    pub prefetch: Text = Text {}
+    pub use_shared_store: u32 = 0
+    pub pad_108: [u8; 4] = b"\x00\x00\x00\x00"
+    pub shared_store_path: Text = Text {}
+    pub no_tracking: u8 = 0
+    pub pad_129: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub root_files: Texts = Texts {}
+    pub dependency_tags: Texts = Texts {}
+    pub dependency_recursive: u8 = 0
+    pub pad_169: [u8; 3] = b"\x00\x00\x00"
+    pub dependency_depth_limit: u32 = 0
+    pub max_capacity: u64 = 0
+    pub max_size: u64 = 0
+}
+
+/// lore_repository_info_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInfoArgs {
+    pub repository_url: Text = Text {}
+}
+
+/// lore_repository_dump_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryDumpArgs {
+    pub revision: Text = Text {}
+    pub path: Text = Text {}
+    pub max_depth: u64 = 0
+}
+
+/// lore_repository_create_args_t
 @repr(C)
 pub struct CreateArgs {
     pub repository_url: Text = Text {}
@@ -77,19 +3718,98 @@ pub struct CreateArgs {
     pub shared_store_path: Text = Text {}
 }
 
-/// `LORE_SHARED_STORE_MODE_DISABLED`: a store of the repository's own, whatever the machine prefers.
-pub const OWN_STORE: u32 = 2
-
-/// `lore_file_stage_args_t`.
+/// lore_repository_delete_args_t
 @repr(C) @derive(Copy)
-pub struct StageArgs {
-    pub paths: Texts = Texts {}
-    pub case_change: u32 = 0
-    pub scan: u8 = 0
-    pub pad: [u8; 3] = b"\x00\x00\x00"
+pub struct RepositoryDeleteArgs {
+    pub repository_url: Text = Text {}
 }
 
-/// `lore_revision_commit_args_t`.
+/// lore_repository_rename_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryRenameArgs {
+    pub repository_url: Text = Text {}
+    pub name: Text = Text {}
+}
+
+/// lore_repository_flush_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryFlushArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_repository_gc_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryGcArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_repository_release_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryReleaseArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_layer_add_args_t
+@repr(C) @derive(Copy)
+pub struct LayerAddArgs {
+    pub target_path: Text = Text {}
+    pub source_repository: Text = Text {}
+    pub source_path: Text = Text {}
+    pub metadata: Text = Text {}
+}
+
+/// lore_layer_remove_args_t
+@repr(C) @derive(Copy)
+pub struct LayerRemoveArgs {
+    pub target_path: Text = Text {}
+    pub source_repository: Text = Text {}
+    pub purge: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_layer_list_args_t
+@repr(C) @derive(Copy)
+pub struct LayerListArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_repository_list_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryListArgs {
+    pub url: Text = Text {}
+}
+
+/// lore_repository_status_args_t
+@repr(C) @derive(Copy)
+pub struct StatusArgs {
+    pub staged: u8 = 0
+    pub scan: u8 = 0
+    pub check_dirty: u8 = 0
+    pub reset: u8 = 0
+    pub sync_point: u8 = 0
+    pub revision_only: u8 = 0
+    pub count: u8 = 0
+    pub pad_7: [u8; 1] = b"\x00"
+    pub paths: Texts = Texts {}
+}
+
+/// lore_repository_store_immutable_query_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryStoreImmutableQueryArgs {
+    pub address: Text = Text {}
+    pub recurse: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_repository_verify_state_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryVerifyStateArgs {
+    pub path: Text = Text {}
+    pub heal: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_commit_args_t
 @repr(C)
 pub struct CommitArgs {
     pub message: Text = Text {}
@@ -101,21 +3821,45 @@ pub struct CommitArgs {
     pub layer_messages: Texts = Texts {}
 }
 
-/// `lore_repository_status_args_t`.
+/// lore_revision_amend_args_t
 @repr(C) @derive(Copy)
-pub struct StatusArgs {
-    pub staged: u8 = 0
-    pub scan: u8 = 0
-    pub check_dirty: u8 = 0
-    pub reset: u8 = 0
-    pub sync_point: u8 = 0
-    pub revision_only: u8 = 0
-    pub count: u8 = 0
-    pub pad: u8 = 0
-    pub paths: Texts = Texts {}
+pub struct RevisionAmendArgs {
+    pub message: Text = Text {}
 }
 
-/// `lore_revision_history_args_t`.
+/// lore_revision_info_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionInfoArgs {
+    pub revision: Text = Text {}
+    pub delta: u8 = 0
+    pub metadata: u8 = 0
+    pub repository: Partition = Partition {}
+    pub pad_34: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_diff_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionDiffArgs {
+    pub revision_source: Text = Text {}
+    pub revision_target: Text = Text {}
+    pub paths: Texts = Texts {}
+    pub file_diff: u8 = 0
+    pub pad_49: [u8; 3] = b"\x00\x00\x00"
+    pub context_lines: u32 = 0
+    pub ignore_whitespace_eol: u8 = 0
+    pub ignore_whitespace_inline: u8 = 0
+    pub pad_58: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_find_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionFindArgs {
+    pub key: Text = Text {}
+    pub value: Text = Text {}
+    pub number: u64 = 0
+}
+
+/// lore_revision_history_args_t
 @repr(C) @derive(Copy)
 pub struct HistoryArgs {
     pub revision: Text = Text {}
@@ -123,29 +3867,1476 @@ pub struct HistoryArgs {
     pub date: u64 = 0
     pub length: u32 = 0
     pub only_branch: u8 = 0
-    pub pad: [u8; 3] = b"\x00\x00\x00"
+    pub pad_45: [u8; 3] = b"\x00\x00\x00"
 }
 
-/// `lore_event_t`, whose layout depends on its tag. Blood only ever holds its address.
+/// lore_revision_restore_args_t
 @repr(C) @derive(Copy)
-pub struct EventData { priv opaque: u8 }
-
-/// `lore_event_callback_config_t`.
-@repr(C) @derive(Copy)
-pub struct Callback {
-    pub context: u64
-    pub func: std.ffi.CFn<fn(std.ffi.Ptr<EventData>, u64) -> ()>
+pub struct RevisionRestoreArgs {
+    pub message: Text = Text {}
 }
 
-/// Lore itself. A call to one of the `_async` functions returns at once, and the callback hears the
-/// rest from Lore's own threads.
+/// lore_revision_metadata_clear_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionMetadataClearArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_revision_metadata_get_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionMetadataGetArgs {
+    pub key: Text = Text {}
+    pub revision: Text = Text {}
+}
+
+/// lore_revision_metadata_list_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionMetadataListArgs {
+    pub revision: Text = Text {}
+}
+
+/// lore_revision_metadata_set_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionMetadataSetArgs {
+    pub keys: Texts = Texts {}
+    pub values: Texts = Texts {}
+    pub formats: MetadataTypeArray = MetadataTypeArray {}
+}
+
+/// lore_revision_sync_args_t
+@repr(C)
+pub struct RevisionSyncArgs {
+    pub revision: Text = Text {}
+    pub forward_changes: u8 = 0
+    pub reset: u8 = 0
+    pub pad_18: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub root_files: Texts = Texts {}
+    pub dependency_tags: Texts = Texts {}
+    pub dependency_recursive: u8 = 0
+    pub pad_57: [u8; 3] = b"\x00\x00\x00"
+    pub dependency_depth_limit: u32 = 0
+    pub view: Text = Text {}
+}
+
+/// lore_revision_bisect_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionBisectArgs {
+    pub start: Text = Text {}
+    pub end: Text = Text {}
+}
+
+/// lore_revision_cherry_pick_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionCherryPickArgs {
+    pub revision: Text = Text {}
+    pub message: Text = Text {}
+    pub no_commit: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub inherit_metadata: Texts = Texts {}
+}
+
+/// lore_revision_revert_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionRevertArgs {
+    pub revision: Text = Text {}
+    pub message: Text = Text {}
+    pub no_commit: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_revert_abort_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionRevertAbortArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_revision_revert_unresolve_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionRevertUnresolveArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_revision_revert_restart_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionRevertRestartArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_revision_revert_resolve_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionRevertResolveArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_revision_revert_resolve_mine_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionRevertResolveMineArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_revision_revert_resolve_theirs_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionRevertResolveTheirsArgs {
+    pub paths: Texts = Texts {}
+}
+
+/// lore_shared_store_create_args_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreCreateArgs {
+    pub remote_url: Text = Text {}
+    pub path: Text = Text {}
+    pub make_default: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub max_size: u64 = 0
+    pub max_capacity: u64 = 0
+}
+
+/// lore_shared_store_info_args_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreInfoArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_shared_store_list_args_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreListArgs {
+    pub include_instances: u8 = 0
+}
+
+/// lore_shared_store_set_use_automatically_args_t
+@repr(C) @derive(Copy)
+pub struct SharedStoreSetUseAutomaticallyArgs {
+    pub enabled: u8 = 0
+}
+
+/// lore_storage_remote_config_t
+@repr(C) @derive(Copy)
+pub struct StorageRemoteConfig {
+    pub remote_url: Text = Text {}
+}
+
+/// lore_storage_open_args_t
+@repr(C) @derive(Copy)
+pub struct StorageOpenArgs {
+    pub repository_path: Text = Text {}
+    pub in_memory: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub remote_config: StorageRemoteConfig = StorageRemoteConfig {}
+    pub has_remote_config: u8 = 0
+    pub skip_verify: u8 = 0
+    pub pad_42: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub cache_target_bytes: u64 = 0
+    pub cache_target_fragments: u64 = 0
+}
+
+/// lore_store_t
+@repr(C) @derive(Copy)
+pub struct Store {
+    pub handle_id: u64 = 0
+}
+
+/// lore_storage_put_item_t
+@repr(C)
+pub struct StoragePutItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub context: Context = Context {}
+    pub data: Bytes = Bytes {}
+    pub remote_write: u8 = 0
+    pub local_cache: u8 = 0
+    pub remote_query: u8 = 0
+    pub pad_59: [u8; 5] = b"\x00\x00\x00\x00\x00"
+    pub fixed_size_chunk: u64 = 0
+}
+
+/// lore_storage_put_item_array_t
+@repr(C) @derive(Copy)
+pub struct StoragePutItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_put_args_t
+@repr(C) @derive(Copy)
+pub struct StoragePutArgs {
+    pub handle: Store = Store {}
+    pub items: StoragePutItemArray = StoragePutItemArray {}
+}
+
+/// lore_bytes_mut_t
+@repr(C) @derive(Copy)
+pub struct BytesMut {
+    pub ptr: u64 = 0
+    pub len: u64 = 0
+}
+
+/// lore_storage_get_item_t
+@repr(C)
+pub struct StorageGetItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub address: Address = Address {}
+    pub offset: u64 = 0
+    pub length: u64 = 0
+    pub streaming: u8 = 0
+    pub local_cache: u8 = 0
+    pub pad_90: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub data_out: BytesMut = BytesMut {}
+}
+
+/// lore_storage_get_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageGetItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_get_args_t
+@repr(C) @derive(Copy)
+pub struct StorageGetArgs {
+    pub handle: Store = Store {}
+    pub items: StorageGetItemArray = StorageGetItemArray {}
+}
+
+/// lore_storage_get_resolved_item_t
+@repr(C)
+pub struct StorageGetResolvedItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key: Hash = Hash {}
+    pub context: Context = Context {}
+    pub streaming: u8 = 0
+    pub local_cache: u8 = 0
+    pub fragments: u8 = 0
+    pub pad_75: [u8; 5] = b"\x00\x00\x00\x00\x00"
+    pub data_out: BytesMut = BytesMut {}
+}
+
+/// lore_storage_get_resolved_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageGetResolvedItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_get_resolved_args_t
+@repr(C) @derive(Copy)
+pub struct StorageGetResolvedArgs {
+    pub handle: Store = Store {}
+    pub items: StorageGetResolvedItemArray = StorageGetResolvedItemArray {}
+}
+
+/// lore_storage_put_resolved_item_t
+@repr(C)
+pub struct StoragePutResolvedItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key: Hash = Hash {}
+    pub context: Context = Context {}
+    pub data: Bytes = Bytes {}
+    pub remote_write: u8 = 0
+    pub local_cache: u8 = 0
+    pub remote_query: u8 = 0
+    pub pad_91: [u8; 5] = b"\x00\x00\x00\x00\x00"
+    pub fixed_size_chunk: u64 = 0
+}
+
+/// lore_storage_put_resolved_item_array_t
+@repr(C) @derive(Copy)
+pub struct StoragePutResolvedItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_put_resolved_args_t
+@repr(C) @derive(Copy)
+pub struct StoragePutResolvedArgs {
+    pub handle: Store = Store {}
+    pub items: StoragePutResolvedItemArray = StoragePutResolvedItemArray {}
+}
+
+/// lore_storage_close_args_t
+@repr(C) @derive(Copy)
+pub struct StorageCloseArgs {
+    pub handle: Store = Store {}
+    pub skip_flush: u8 = 0
+    pub pad_9: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_storage_flush_args_t
+@repr(C) @derive(Copy)
+pub struct StorageFlushArgs {
+    pub handle: Store = Store {}
+}
+
+/// lore_storage_get_metadata_item_t
+@repr(C)
+pub struct StorageGetMetadataItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub address: Address = Address {}
+}
+
+/// lore_storage_get_metadata_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageGetMetadataItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_get_metadata_args_t
+@repr(C) @derive(Copy)
+pub struct StorageGetMetadataArgs {
+    pub handle: Store = Store {}
+    pub items: StorageGetMetadataItemArray = StorageGetMetadataItemArray {}
+}
+
+/// lore_storage_obliterate_item_t
+@repr(C)
+pub struct StorageObliterateItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub address: Address = Address {}
+}
+
+/// lore_storage_obliterate_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageObliterateItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_obliterate_args_t
+@repr(C) @derive(Copy)
+pub struct StorageObliterateArgs {
+    pub handle: Store = Store {}
+    pub items: StorageObliterateItemArray = StorageObliterateItemArray {}
+}
+
+/// lore_storage_mutable_load_item_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableLoadItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key: Hash = Hash {}
+    pub key_type: u32 = 0
+    pub pad_60: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_storage_mutable_load_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableLoadItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_mutable_load_args_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableLoadArgs {
+    pub handle: Store = Store {}
+    pub items: StorageMutableLoadItemArray = StorageMutableLoadItemArray {}
+}
+
+/// lore_storage_mutable_store_item_t
+@repr(C)
+pub struct StorageMutableStoreItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key: Hash = Hash {}
+    pub value: Hash = Hash {}
+    pub key_type: u32 = 0
+    pub pad_92: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_storage_mutable_store_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableStoreItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_mutable_store_args_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableStoreArgs {
+    pub handle: Store = Store {}
+    pub items: StorageMutableStoreItemArray = StorageMutableStoreItemArray {}
+}
+
+/// lore_storage_mutable_compare_and_swap_item_t
+@repr(C)
+pub struct StorageMutableCompareAndSwapItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key: Hash = Hash {}
+    pub expected: Hash = Hash {}
+    pub value: Hash = Hash {}
+    pub key_type: u32 = 0
+    pub pad_124: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_storage_mutable_compare_and_swap_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableCompareAndSwapItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_mutable_compare_and_swap_args_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableCompareAndSwapArgs {
+    pub handle: Store = Store {}
+    pub items: StorageMutableCompareAndSwapItemArray = StorageMutableCompareAndSwapItemArray {}
+}
+
+/// lore_storage_mutable_list_item_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableListItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key_type: u32 = 0
+    pub pad_28: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_storage_mutable_list_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableListItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_mutable_list_args_t
+@repr(C) @derive(Copy)
+pub struct StorageMutableListArgs {
+    pub handle: Store = Store {}
+    pub items: StorageMutableListItemArray = StorageMutableListItemArray {}
+}
+
+/// lore_storage_copy_item_t
+@repr(C)
+pub struct StorageCopyItem {
+    pub id: u64 = 0
+    pub source_partition: Partition = Partition {}
+    pub target_partition: Partition = Partition {}
+    pub source_address: Address = Address {}
+    pub target_context: Context = Context {}
+}
+
+/// lore_storage_copy_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageCopyItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_copy_args_t
+@repr(C) @derive(Copy)
+pub struct StorageCopyArgs {
+    pub handle: Store = Store {}
+    pub items: StorageCopyItemArray = StorageCopyItemArray {}
+}
+
+/// lore_storage_put_file_item_t
+@repr(C)
+pub struct StoragePutFileItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub context: Context = Context {}
+    pub path: Text = Text {}
+    pub remote_write: u8 = 0
+    pub local_cache: u8 = 0
+    pub remote_query: u8 = 0
+    pub skip_holes: u8 = 0
+    pub pad_60: [u8; 4] = b"\x00\x00\x00\x00"
+    pub fixed_size_chunk: u64 = 0
+}
+
+/// lore_storage_put_file_item_array_t
+@repr(C) @derive(Copy)
+pub struct StoragePutFileItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_put_file_args_t
+@repr(C) @derive(Copy)
+pub struct StoragePutFileArgs {
+    pub handle: Store = Store {}
+    pub items: StoragePutFileItemArray = StoragePutFileItemArray {}
+}
+
+/// lore_storage_get_file_item_t
+@repr(C)
+pub struct StorageGetFileItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub address: Address = Address {}
+    pub path: Text = Text {}
+    pub offset: u64 = 0
+    pub length: u64 = 0
+    pub local_cache: u8 = 0
+    pub pad_105: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_storage_get_file_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageGetFileItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_get_file_args_t
+@repr(C) @derive(Copy)
+pub struct StorageGetFileArgs {
+    pub handle: Store = Store {}
+    pub items: StorageGetFileItemArray = StorageGetFileItemArray {}
+}
+
+/// lore_storage_put_file_resolved_item_t
+@repr(C)
+pub struct StoragePutFileResolvedItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key: Hash = Hash {}
+    pub context: Context = Context {}
+    pub path: Text = Text {}
+    pub remote_write: u8 = 0
+    pub local_cache: u8 = 0
+    pub remote_query: u8 = 0
+    pub skip_holes: u8 = 0
+    pub pad_92: [u8; 4] = b"\x00\x00\x00\x00"
+    pub fixed_size_chunk: u64 = 0
+}
+
+/// lore_storage_put_file_resolved_item_array_t
+@repr(C) @derive(Copy)
+pub struct StoragePutFileResolvedItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_put_file_resolved_args_t
+@repr(C) @derive(Copy)
+pub struct StoragePutFileResolvedArgs {
+    pub handle: Store = Store {}
+    pub items: StoragePutFileResolvedItemArray = StoragePutFileResolvedItemArray {}
+}
+
+/// lore_storage_get_file_resolved_item_t
+@repr(C)
+pub struct StorageGetFileResolvedItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub key: Hash = Hash {}
+    pub context: Context = Context {}
+    pub path: Text = Text {}
+    pub offset: u64 = 0
+    pub length: u64 = 0
+    pub local_cache: u8 = 0
+    pub pad_105: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_storage_get_file_resolved_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageGetFileResolvedItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_get_file_resolved_args_t
+@repr(C) @derive(Copy)
+pub struct StorageGetFileResolvedArgs {
+    pub handle: Store = Store {}
+    pub items: StorageGetFileResolvedItemArray = StorageGetFileResolvedItemArray {}
+}
+
+/// lore_storage_upload_item_t
+@repr(C)
+pub struct StorageUploadItem {
+    pub id: u64 = 0
+    pub partition: Partition = Partition {}
+    pub address: Address = Address {}
+}
+
+/// lore_storage_upload_item_array_t
+@repr(C) @derive(Copy)
+pub struct StorageUploadItemArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_storage_upload_args_t
+@repr(C) @derive(Copy)
+pub struct StorageUploadArgs {
+    pub handle: Store = Store {}
+    pub items: StorageUploadItemArray = StorageUploadItemArray {}
+}
+
+/// lore_service_start_args_t
+@repr(C) @derive(Copy)
+pub struct ServiceStartArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_service_stop_args_t
+@repr(C) @derive(Copy)
+pub struct ServiceStopArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_service_status_args_t
+@repr(C) @derive(Copy)
+pub struct ServiceStatusArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_service_set_executable_args_t
+@repr(C) @derive(Copy)
+pub struct ServiceSetExecutableArgs {
+    pub executable: Text = Text {}
+}
+
+/// lore_service_set_external_directory_args_t
+@repr(C) @derive(Copy)
+pub struct ServiceSetExternalDirectoryArgs {
+    pub path: Text = Text {}
+    pub adopt: u8 = 0
+    pub abandon: u8 = 0
+    pub pad_18: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_service_set_use_automatically_args_t
+@repr(C) @derive(Copy)
+pub struct ServiceSetUseAutomaticallyArgs {
+    pub enabled: u8 = 0
+}
+
+/// lore_notification_subscribe_args_t
+@repr(C) @derive(Copy)
+pub struct NotificationSubscribeArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_notification_unsubscribe_args_t
+@repr(C) @derive(Copy)
+pub struct NotificationUnsubscribeArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_log_config_t
+@repr(C) @derive(Copy)
+pub struct LogConfig {
+    pub file: u8 = 0
+    pub file_rolling: u8 = 0
+    pub pad_2: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub file_path: Text = Text {}
+    pub file_prefix: Text = Text {}
+    pub level: u32 = 0
+    pub categories: u32 = 0
+    pub file_max_size: u32 = 0
+    pub file_max_count: u32 = 0
+}
+
+/// lore_repository_metadata_get_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryMetadataGetArgs {
+    pub key: Text = Text {}
+}
+
+/// lore_repository_metadata_set_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryMetadataSetArgs {
+    pub keys: Texts = Texts {}
+    pub values: Texts = Texts {}
+    pub formats: MetadataTypeArray = MetadataTypeArray {}
+}
+
+/// lore_repository_metadata_clear_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryMetadataClearArgs {
+    pub keys: Texts = Texts {}
+}
+
+/// lore_repository_instance_list_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceListArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_repository_instance_prune_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstancePruneArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_repository_instance_delete_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceDeleteArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_repository_instance_move_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceMoveArgs {
+    pub target_path: Text = Text {}
+}
+
+/// lore_repository_instance_clone_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryInstanceCloneArgs {
+    pub target_path: Text = Text {}
+    pub allow_copy: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_repository_update_path_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryUpdatePathArgs {
+    pub _unused: i32 = 0
+}
+
+/// lore_repository_config_get_args_t
+@repr(C) @derive(Copy)
+pub struct RepositoryConfigGetArgs {
+    pub key: Text = Text {}
+}
+
+/// lore_revision_tree_load_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeLoadArgs {
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub revision_hash: Hash = Hash {}
+}
+
+/// lore_revision_tree_t
+@repr(C) @derive(Copy)
+pub struct RevisionTree {
+    pub handle_id: u64 = 0
+}
+
+/// lore_revision_tree_close_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeCloseArgs {
+    pub id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub skip_flush: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_resolve_path_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeResolvePathArgs {
+    pub id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub path: Text = Text {}
+}
+
+/// lore_revision_tree_list_children_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeListChildrenArgs {
+    pub id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub parent_node_id: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_node_info_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeNodeInfoArgs {
+    pub id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub node_id: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_info_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeInfoArgs {
+    pub id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+}
+
+/// lore_revision_tree_node_path_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeNodePathArgs {
+    pub id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub node_id: u32 = 0
+    pub pad_20: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_add_entry_t
+@repr(C)
+pub struct RevisionTreeAddEntry {
+    pub entry_id: u64 = 0
+    pub parent_node_id: u32 = 0
+    pub parent_entry_index: u32 = 0
+    pub name: Text = Text {}
+    pub kind: u32 = 0
+    pub mode: u16 = 0
+    pub pad_38: [u8; 2] = b"\x00\x00"
+    pub size: u64 = 0
+    pub address: Address = Address {}
+}
+
+/// lore_revision_tree_add_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeAddEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_tree_add_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeAddArgs {
+    pub batch_id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub entries: RevisionTreeAddEntryArray = RevisionTreeAddEntryArray {}
+}
+
+/// lore_revision_tree_delete_entry_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeDeleteEntry {
+    pub entry_id: u64 = 0
+    pub node_id: u32 = 0
+    pub pad_12: [u8; 4] = b"\x00\x00\x00\x00"
+}
+
+/// lore_revision_tree_delete_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeDeleteEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_tree_delete_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeDeleteArgs {
+    pub batch_id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub entries: RevisionTreeDeleteEntryArray = RevisionTreeDeleteEntryArray {}
+}
+
+/// lore_revision_tree_modify_entry_t
+@repr(C)
+pub struct RevisionTreeModifyEntry {
+    pub entry_id: u64 = 0
+    pub node_id: u32 = 0
+    pub mode: u16 = 0
+    pub pad_14: [u8; 2] = b"\x00\x00"
+    pub size: u64 = 0
+    pub address: Address = Address {}
+}
+
+/// lore_revision_tree_modify_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeModifyEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_tree_modify_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeModifyArgs {
+    pub batch_id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub entries: RevisionTreeModifyEntryArray = RevisionTreeModifyEntryArray {}
+}
+
+/// lore_revision_tree_move_entry_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMoveEntry {
+    pub entry_id: u64 = 0
+    pub node_id: u32 = 0
+    pub destination_parent_id: u32 = 0
+    pub dst_name: Text = Text {}
+}
+
+/// lore_revision_tree_move_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMoveEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_tree_move_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMoveArgs {
+    pub batch_id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub entries: RevisionTreeMoveEntryArray = RevisionTreeMoveEntryArray {}
+}
+
+/// lore_revision_tree_metadata_set_entry_t
+@repr(C)
+pub struct RevisionTreeMetadataSetEntry {
+    pub entry_id: u64 = 0
+    pub key: Text = Text {}
+    pub value: Metadata = Metadata {}
+}
+
+/// lore_revision_tree_metadata_set_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataSetEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_tree_metadata_set_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataSetArgs {
+    pub batch_id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub entries: RevisionTreeMetadataSetEntryArray = RevisionTreeMetadataSetEntryArray {}
+}
+
+/// lore_revision_tree_metadata_get_entry_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataGetEntry {
+    pub entry_id: u64 = 0
+    pub key: Text = Text {}
+}
+
+/// lore_revision_tree_metadata_get_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataGetEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_tree_metadata_get_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataGetArgs {
+    pub batch_id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub include_revision: u8 = 0
+    pub pad_17: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub entries: RevisionTreeMetadataGetEntryArray = RevisionTreeMetadataGetEntryArray {}
+}
+
+/// lore_revision_tree_metadata_clear_entry_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataClearEntry {
+    pub entry_id: u64 = 0
+    pub key: Text = Text {}
+}
+
+/// lore_revision_tree_metadata_clear_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataClearEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_tree_metadata_clear_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeMetadataClearArgs {
+    pub batch_id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub entries: RevisionTreeMetadataClearEntryArray = RevisionTreeMetadataClearEntryArray {}
+}
+
+/// lore_revision_tree_commit_options_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeCommitOptions {
+    pub remote_write: u8 = 0
+    pub parent_other: Hash = Hash {}
+}
+
+/// lore_revision_tree_commit_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionTreeCommitArgs {
+    pub id: u64 = 0
+    pub handle: RevisionTree = RevisionTree {}
+    pub options: RevisionTreeCommitOptions = RevisionTreeCommitOptions {}
+    pub pad_49: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_identifier_t
+@repr(C) @derive(Copy)
+pub struct RevisionIdentifier {
+    pub hash: Hash = Hash {}
+    pub branch: Context = Context {}
+    pub revision_number: u64 = 0
+}
+
+/// lore_revision_graph_revision_resolve_args_t
+@repr(C)
+pub struct RevisionGraphRevisionResolveArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub revision: RevisionIdentifier = RevisionIdentifier {}
+}
+
+/// lore_revision_graph_branch_resolve_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchResolveArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub name: Text = Text {}
+}
+
+/// lore_revision_graph_branch_list_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchListArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub include_archived: u8 = 0
+    pub pad_33: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub creator: Text = Text {}
+}
+
+/// lore_revision_graph_branch_metadata_get_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchMetadataGetArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub key: Text = Text {}
+}
+
+/// lore_revision_graph_branch_metadata_entry_t
+@repr(C)
+pub struct RevisionGraphBranchMetadataEntry {
+    pub key: Text = Text {}
+    pub value: Metadata = Metadata {}
+}
+
+/// lore_revision_graph_branch_metadata_entry_array_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchMetadataEntryArray {
+    pub ptr: u64 = 0
+    pub count: u64 = 0
+}
+
+/// lore_revision_graph_branch_metadata_set_args_t
+@repr(C)
+pub struct RevisionGraphBranchMetadataSetArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub entries: RevisionGraphBranchMetadataEntryArray = RevisionGraphBranchMetadataEntryArray {}
+    pub remove: Texts = Texts {}
+}
+
+/// lore_revision_graph_branch_create_args_t
+@repr(C)
+pub struct RevisionGraphBranchCreateArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub name: Text = Text {}
+    pub category: Text = Text {}
+    pub from: RevisionIdentifier = RevisionIdentifier {}
+    pub scope: Context = Context {}
+}
+
+/// lore_revision_graph_branch_archive_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchArchiveArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+}
+
+/// lore_revision_graph_branch_sync_options_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchSyncOptions {
+    pub force: u8 = 0
+    pub expected_local_latest: Hash = Hash {}
+}
+
+/// lore_revision_graph_branch_sync_args_t
+@repr(C)
+pub struct RevisionGraphBranchSyncArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub target: RevisionIdentifier = RevisionIdentifier {}
+    pub options: RevisionGraphBranchSyncOptions = RevisionGraphBranchSyncOptions {}
+    pub pad_137: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+}
+
+/// lore_revision_graph_branch_push_options_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchPushOptions {
+    pub force: u8 = 0
+    pub fast_forward_merge: u8 = 0
+}
+
+/// lore_revision_graph_branch_push_args_t
+@repr(C) @derive(Copy)
+pub struct RevisionGraphBranchPushArgs {
+    pub id: u64 = 0
+    pub store: Store = Store {}
+    pub repository: Partition = Partition {}
+    pub branch: Context = Context {}
+    pub options: RevisionGraphBranchPushOptions = RevisionGraphBranchPushOptions {}
+    pub pad_50: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+}
+
 pub shareable extern service Capi {
+    fn event_type(event: std.ffi.Ptr<EventData>) -> u32 = "lore_event_type"
+    fn auth_user_info(globals: Globals, args: AuthUserInfoArgs, move callback: Callback) -> i32 = "lore_auth_user_info"
+    fn auth_user_info_async(globals: Globals, args: AuthUserInfoArgs, move callback: Callback) = "lore_auth_user_info_async"
+    fn auth_login_with_token(globals: Globals, args: AuthLoginWithTokenArgs, move callback: Callback) -> i32 = "lore_auth_login_with_token"
+    fn auth_login_with_token_async(globals: Globals, args: AuthLoginWithTokenArgs, move callback: Callback) = "lore_auth_login_with_token_async"
+    fn auth_list(globals: Globals, args: AuthListArgs, move callback: Callback) -> i32 = "lore_auth_list"
+    fn auth_list_async(globals: Globals, args: AuthListArgs, move callback: Callback) = "lore_auth_list_async"
+    fn auth_logout(globals: Globals, args: AuthLogoutArgs, move callback: Callback) -> i32 = "lore_auth_logout"
+    fn auth_logout_async(globals: Globals, args: AuthLogoutArgs, move callback: Callback) = "lore_auth_logout_async"
+    fn auth_clear(globals: Globals, args: AuthClearArgs, move callback: Callback) -> i32 = "lore_auth_clear"
+    fn auth_clear_async(globals: Globals, args: AuthClearArgs, move callback: Callback) = "lore_auth_clear_async"
+    fn auth_local_user_info(globals: Globals, args: AuthLocalUserInfoArgs, move callback: Callback) -> i32 = "lore_auth_local_user_info"
+    fn auth_local_user_info_async(globals: Globals, args: AuthLocalUserInfoArgs, move callback: Callback) = "lore_auth_local_user_info_async"
+    fn auth_login_interactive(globals: Globals, args: AuthLoginInteractiveArgs, move callback: Callback) -> i32 = "lore_auth_login_interactive"
+    fn auth_login_interactive_async(globals: Globals, args: AuthLoginInteractiveArgs, move callback: Callback) = "lore_auth_login_interactive_async"
+    fn branch_create(globals: Globals, args: BranchCreateArgs, move callback: Callback) -> i32 = "lore_branch_create"
+    fn branch_create_async(globals: Globals, args: BranchCreateArgs, move callback: Callback) = "lore_branch_create_async"
+    fn branch_info(globals: Globals, args: BranchInfoArgs, move callback: Callback) -> i32 = "lore_branch_info"
+    fn branch_info_async(globals: Globals, args: BranchInfoArgs, move callback: Callback) = "lore_branch_info_async"
+    fn branch_diff(globals: Globals, args: BranchDiffArgs, move callback: Callback) -> i32 = "lore_branch_diff"
+    fn branch_diff_async(globals: Globals, args: BranchDiffArgs, move callback: Callback) = "lore_branch_diff_async"
+    fn branch_protect(globals: Globals, args: BranchProtectArgs, move callback: Callback) -> i32 = "lore_branch_protect"
+    fn branch_protect_async(globals: Globals, args: BranchProtectArgs, move callback: Callback) = "lore_branch_protect_async"
+    fn branch_unprotect(globals: Globals, args: BranchUnprotectArgs, move callback: Callback) -> i32 = "lore_branch_unprotect"
+    fn branch_unprotect_async(globals: Globals, args: BranchUnprotectArgs, move callback: Callback) = "lore_branch_unprotect_async"
+    fn branch_archive(globals: Globals, args: BranchArchiveArgs, move callback: Callback) -> i32 = "lore_branch_archive"
+    fn branch_archive_async(globals: Globals, args: BranchArchiveArgs, move callback: Callback) = "lore_branch_archive_async"
+    fn branch_list(globals: Globals, args: BranchListArgs, move callback: Callback) -> i32 = "lore_branch_list"
+    fn branch_list_async(globals: Globals, args: BranchListArgs, move callback: Callback) = "lore_branch_list_async"
+    fn branch_merge_abort(globals: Globals, args: BranchMergeAbortArgs, move callback: Callback) -> i32 = "lore_branch_merge_abort"
+    fn branch_merge_abort_async(globals: Globals, args: BranchMergeAbortArgs, move callback: Callback) = "lore_branch_merge_abort_async"
+    fn branch_merge_conflicts_list(globals: Globals, args: BranchMergeConflictsListArgs, move callback: Callback) -> i32 = "lore_branch_merge_conflicts_list"
+    fn branch_merge_conflicts_list_async(globals: Globals, args: BranchMergeConflictsListArgs, move callback: Callback) = "lore_branch_merge_conflicts_list_async"
+    fn branch_merge_unresolve(globals: Globals, args: BranchMergeUnresolveArgs, move callback: Callback) -> i32 = "lore_branch_merge_unresolve"
+    fn branch_merge_unresolve_async(globals: Globals, args: BranchMergeUnresolveArgs, move callback: Callback) = "lore_branch_merge_unresolve_async"
+    fn branch_merge_into(globals: Globals, args: BranchMergeIntoArgs, move callback: Callback) -> i32 = "lore_branch_merge_into"
+    fn branch_merge_into_async(globals: Globals, args: BranchMergeIntoArgs, move callback: Callback) = "lore_branch_merge_into_async"
+    fn branch_merge_resolve(globals: Globals, args: BranchMergeResolveArgs, move callback: Callback) -> i32 = "lore_branch_merge_resolve"
+    fn branch_merge_resolve_async(globals: Globals, args: BranchMergeResolveArgs, move callback: Callback) = "lore_branch_merge_resolve_async"
+    fn branch_merge_resolve_mine(globals: Globals, args: BranchMergeResolveMineArgs, move callback: Callback) -> i32 = "lore_branch_merge_resolve_mine"
+    fn branch_merge_resolve_mine_async(globals: Globals, args: BranchMergeResolveMineArgs, move callback: Callback) = "lore_branch_merge_resolve_mine_async"
+    fn branch_merge_resolve_theirs(globals: Globals, args: BranchMergeResolveTheirsArgs, move callback: Callback) -> i32 = "lore_branch_merge_resolve_theirs"
+    fn branch_merge_resolve_theirs_async(globals: Globals, args: BranchMergeResolveTheirsArgs, move callback: Callback) = "lore_branch_merge_resolve_theirs_async"
+    fn branch_merge_restart(globals: Globals, args: BranchMergeRestartArgs, move callback: Callback) -> i32 = "lore_branch_merge_restart"
+    fn branch_merge_restart_async(globals: Globals, args: BranchMergeRestartArgs, move callback: Callback) = "lore_branch_merge_restart_async"
+    fn branch_merge_start(globals: Globals, args: BranchMergeStartArgs, move callback: Callback) -> i32 = "lore_branch_merge_start"
+    fn branch_merge_start_async(globals: Globals, args: BranchMergeStartArgs, move callback: Callback) = "lore_branch_merge_start_async"
+    fn branch_switch(globals: Globals, args: BranchSwitchArgs, move callback: Callback) -> i32 = "lore_branch_switch"
+    fn branch_switch_async(globals: Globals, args: BranchSwitchArgs, move callback: Callback) = "lore_branch_switch_async"
+    fn branch_reset(globals: Globals, args: BranchResetArgs, move callback: Callback) -> i32 = "lore_branch_reset"
+    fn branch_reset_async(globals: Globals, args: BranchResetArgs, move callback: Callback) = "lore_branch_reset_async"
+    fn branch_latest_list(globals: Globals, args: BranchLatestListArgs, move callback: Callback) -> i32 = "lore_branch_latest_list"
+    fn branch_latest_list_async(globals: Globals, args: BranchLatestListArgs, move callback: Callback) = "lore_branch_latest_list_async"
+    fn branch_push(globals: Globals, args: BranchPushArgs, move callback: Callback) -> i32 = "lore_branch_push"
+    fn branch_push_async(globals: Globals, args: BranchPushArgs, move callback: Callback) = "lore_branch_push_async"
+    fn branch_metadata_get(globals: Globals, args: BranchMetadataGetArgs, move callback: Callback) -> i32 = "lore_branch_metadata_get"
+    fn branch_metadata_get_async(globals: Globals, args: BranchMetadataGetArgs, move callback: Callback) = "lore_branch_metadata_get_async"
+    fn branch_metadata_set(globals: Globals, args: BranchMetadataSetArgs, move callback: Callback) -> i32 = "lore_branch_metadata_set"
+    fn branch_metadata_set_async(globals: Globals, args: BranchMetadataSetArgs, move callback: Callback) = "lore_branch_metadata_set_async"
+    fn branch_metadata_clear(globals: Globals, args: BranchMetadataClearArgs, move callback: Callback) -> i32 = "lore_branch_metadata_clear"
+    fn branch_metadata_clear_async(globals: Globals, args: BranchMetadataClearArgs, move callback: Callback) = "lore_branch_metadata_clear_async"
+    fn file_info(globals: Globals, args: FileInfoArgs, move callback: Callback) -> i32 = "lore_file_info"
+    fn file_info_async(globals: Globals, args: FileInfoArgs, move callback: Callback) = "lore_file_info_async"
+    fn file_diff(globals: Globals, args: FileDiffArgs, move callback: Callback) -> i32 = "lore_file_diff"
+    fn file_diff_async(globals: Globals, args: FileDiffArgs, move callback: Callback) = "lore_file_diff_async"
+    fn file_hash(globals: Globals, args: FileHashArgs, move callback: Callback) -> i32 = "lore_file_hash"
+    fn file_hash_async(globals: Globals, args: FileHashArgs, move callback: Callback) = "lore_file_hash_async"
+    fn file_history(globals: Globals, args: FileHistoryArgs, move callback: Callback) -> i32 = "lore_file_history"
+    fn file_history_async(globals: Globals, args: FileHistoryArgs, move callback: Callback) = "lore_file_history_async"
+    fn file_audit(globals: Globals, args: FileAuditArgs, move callback: Callback) -> i32 = "lore_file_audit"
+    fn file_audit_async(globals: Globals, args: FileAuditArgs, move callback: Callback) = "lore_file_audit_async"
+    fn file_metadata_clear(globals: Globals, args: FileMetadataClearArgs, move callback: Callback) -> i32 = "lore_file_metadata_clear"
+    fn file_metadata_clear_async(globals: Globals, args: FileMetadataClearArgs, move callback: Callback) = "lore_file_metadata_clear_async"
+    fn file_metadata_get(globals: Globals, args: FileMetadataGetArgs, move callback: Callback) -> i32 = "lore_file_metadata_get"
+    fn file_metadata_get_async(globals: Globals, args: FileMetadataGetArgs, move callback: Callback) = "lore_file_metadata_get_async"
+    fn file_metadata_list(globals: Globals, args: FileMetadataListArgs, move callback: Callback) -> i32 = "lore_file_metadata_list"
+    fn file_metadata_list_async(globals: Globals, args: FileMetadataListArgs, move callback: Callback) = "lore_file_metadata_list_async"
+    fn file_metadata_set(globals: Globals, args: FileMetadataSetArgs, move callback: Callback) -> i32 = "lore_file_metadata_set"
+    fn file_metadata_set_async(globals: Globals, args: FileMetadataSetArgs, move callback: Callback) = "lore_file_metadata_set_async"
+    fn file_unmergeable_set(globals: Globals, args: FileUnmergeableSetArgs, move callback: Callback) -> i32 = "lore_file_unmergeable_set"
+    fn file_unmergeable_set_async(globals: Globals, args: FileUnmergeableSetArgs, move callback: Callback) = "lore_file_unmergeable_set_async"
+    fn file_unmergeable_show(globals: Globals, args: FileUnmergeableShowArgs, move callback: Callback) -> i32 = "lore_file_unmergeable_show"
+    fn file_unmergeable_show_async(globals: Globals, args: FileUnmergeableShowArgs, move callback: Callback) = "lore_file_unmergeable_show_async"
+    fn file_reset(globals: Globals, args: FileResetArgs, move callback: Callback) -> i32 = "lore_file_reset"
+    fn file_reset_async(globals: Globals, args: FileResetArgs, move callback: Callback) = "lore_file_reset_async"
+    fn file_reset_to_last_merged(globals: Globals, args: FileResetToLastMergedArgs, move callback: Callback) -> i32 = "lore_file_reset_to_last_merged"
+    fn file_reset_to_last_merged_async(globals: Globals, args: FileResetToLastMergedArgs, move callback: Callback) = "lore_file_reset_to_last_merged_async"
+    fn file_stage(globals: Globals, args: StageArgs, move callback: Callback) -> i32 = "lore_file_stage"
+    fn file_stage_async(globals: Globals, args: StageArgs, move callback: Callback) = "lore_file_stage_async"
+    fn file_stage_merge(globals: Globals, args: FileStageMergeArgs, move callback: Callback) -> i32 = "lore_file_stage_merge"
+    fn file_stage_merge_async(globals: Globals, args: FileStageMergeArgs, move callback: Callback) = "lore_file_stage_merge_async"
+    fn file_stage_move(globals: Globals, args: FileStageMoveArgs, move callback: Callback) -> i32 = "lore_file_stage_move"
+    fn file_stage_move_async(globals: Globals, args: FileStageMoveArgs, move callback: Callback) = "lore_file_stage_move_async"
+    fn file_dirty(globals: Globals, args: FileDirtyArgs, move callback: Callback) -> i32 = "lore_file_dirty"
+    fn file_dirty_async(globals: Globals, args: FileDirtyArgs, move callback: Callback) = "lore_file_dirty_async"
+    fn file_dirty_move(globals: Globals, args: FileDirtyMoveArgs, move callback: Callback) -> i32 = "lore_file_dirty_move"
+    fn file_dirty_move_async(globals: Globals, args: FileDirtyMoveArgs, move callback: Callback) = "lore_file_dirty_move_async"
+    fn file_dirty_copy(globals: Globals, args: FileDirtyCopyArgs, move callback: Callback) -> i32 = "lore_file_dirty_copy"
+    fn file_dirty_copy_async(globals: Globals, args: FileDirtyCopyArgs, move callback: Callback) = "lore_file_dirty_copy_async"
+    fn file_unstage(globals: Globals, args: FileUnstageArgs, move callback: Callback) -> i32 = "lore_file_unstage"
+    fn file_unstage_async(globals: Globals, args: FileUnstageArgs, move callback: Callback) = "lore_file_unstage_async"
+    fn file_write(globals: Globals, args: FileWriteArgs, move callback: Callback) -> i32 = "lore_file_write"
+    fn file_write_async(globals: Globals, args: FileWriteArgs, move callback: Callback) = "lore_file_write_async"
+    fn file_obliterate(globals: Globals, args: FileObliterateArgs, move callback: Callback) -> i32 = "lore_file_obliterate"
+    fn file_obliterate_async(globals: Globals, args: FileObliterateArgs, move callback: Callback) = "lore_file_obliterate_async"
+    fn file_dump(globals: Globals, args: FileDumpArgs, move callback: Callback) -> i32 = "lore_file_dump"
+    fn file_dump_async(globals: Globals, args: FileDumpArgs, move callback: Callback) = "lore_file_dump_async"
+    fn file_dependency_add(globals: Globals, args: FileDependencyAddArgs, move callback: Callback) -> i32 = "lore_file_dependency_add"
+    fn file_dependency_add_async(globals: Globals, args: FileDependencyAddArgs, move callback: Callback) = "lore_file_dependency_add_async"
+    fn file_dependency_remove(globals: Globals, args: FileDependencyRemoveArgs, move callback: Callback) -> i32 = "lore_file_dependency_remove"
+    fn file_dependency_remove_async(globals: Globals, args: FileDependencyRemoveArgs, move callback: Callback) = "lore_file_dependency_remove_async"
+    fn file_dependency_list(globals: Globals, args: FileDependencyListArgs, move callback: Callback) -> i32 = "lore_file_dependency_list"
+    fn file_dependency_list_async(globals: Globals, args: FileDependencyListArgs, move callback: Callback) = "lore_file_dependency_list_async"
+    fn lock_file_acquire(globals: Globals, args: LockFileAcquireArgs, move callback: Callback) -> i32 = "lore_lock_file_acquire"
+    fn lock_file_acquire_async(globals: Globals, args: LockFileAcquireArgs, move callback: Callback) = "lore_lock_file_acquire_async"
+    fn lock_file_status(globals: Globals, args: LockFileStatusArgs, move callback: Callback) -> i32 = "lore_lock_file_status"
+    fn lock_file_status_async(globals: Globals, args: LockFileStatusArgs, move callback: Callback) = "lore_lock_file_status_async"
+    fn lock_file_query(globals: Globals, args: LockFileQueryArgs, move callback: Callback) -> i32 = "lore_lock_file_query"
+    fn lock_file_query_async(globals: Globals, args: LockFileQueryArgs, move callback: Callback) = "lore_lock_file_query_async"
+    fn lock_file_release(globals: Globals, args: LockFileReleaseArgs, move callback: Callback) -> i32 = "lore_lock_file_release"
+    fn lock_file_release_async(globals: Globals, args: LockFileReleaseArgs, move callback: Callback) = "lore_lock_file_release_async"
+    fn scope_create(globals: Globals, args: ScopeCreateArgs, move callback: Callback) -> i32 = "lore_scope_create"
+    fn scope_create_async(globals: Globals, args: ScopeCreateArgs, move callback: Callback) = "lore_scope_create_async"
+    fn scope_info(globals: Globals, args: ScopeInfoArgs, move callback: Callback) -> i32 = "lore_scope_info"
+    fn scope_info_async(globals: Globals, args: ScopeInfoArgs, move callback: Callback) = "lore_scope_info_async"
+    fn scope_rename(globals: Globals, args: ScopeRenameArgs, move callback: Callback) -> i32 = "lore_scope_rename"
+    fn scope_rename_async(globals: Globals, args: ScopeRenameArgs, move callback: Callback) = "lore_scope_rename_async"
+    fn scope_archive(globals: Globals, args: ScopeArchiveArgs, move callback: Callback) -> i32 = "lore_scope_archive"
+    fn scope_archive_async(globals: Globals, args: ScopeArchiveArgs, move callback: Callback) = "lore_scope_archive_async"
+    fn link_add(globals: Globals, args: LinkAddArgs, move callback: Callback) -> i32 = "lore_link_add"
+    fn link_add_async(globals: Globals, args: LinkAddArgs, move callback: Callback) = "lore_link_add_async"
+    fn link_remove(globals: Globals, args: LinkRemoveArgs, move callback: Callback) -> i32 = "lore_link_remove"
+    fn link_remove_async(globals: Globals, args: LinkRemoveArgs, move callback: Callback) = "lore_link_remove_async"
+    fn link_info(globals: Globals, args: LinkInfoArgs, move callback: Callback) -> i32 = "lore_link_info"
+    fn link_info_async(globals: Globals, args: LinkInfoArgs, move callback: Callback) = "lore_link_info_async"
+    fn link_list(globals: Globals, args: LinkListArgs, move callback: Callback) -> i32 = "lore_link_list"
+    fn link_list_async(globals: Globals, args: LinkListArgs, move callback: Callback) = "lore_link_list_async"
+    fn link_list_staged(globals: Globals, args: LinkListStagedArgs, move callback: Callback) -> i32 = "lore_link_list_staged"
+    fn link_list_staged_async(globals: Globals, args: LinkListStagedArgs, move callback: Callback) = "lore_link_list_staged_async"
+    fn link_update(globals: Globals, args: LinkUpdateArgs, move callback: Callback) -> i32 = "lore_link_update"
+    fn link_update_async(globals: Globals, args: LinkUpdateArgs, move callback: Callback) = "lore_link_update_async"
+    fn repository_clone(globals: Globals, args: RepositoryCloneArgs, move callback: Callback) -> i32 = "lore_repository_clone"
+    fn repository_clone_async(globals: Globals, args: RepositoryCloneArgs, move callback: Callback) = "lore_repository_clone_async"
+    fn repository_info(globals: Globals, args: RepositoryInfoArgs, move callback: Callback) -> i32 = "lore_repository_info"
+    fn repository_info_async(globals: Globals, args: RepositoryInfoArgs, move callback: Callback) = "lore_repository_info_async"
+    fn repository_dump(globals: Globals, args: RepositoryDumpArgs, move callback: Callback) -> i32 = "lore_repository_dump"
+    fn repository_dump_async(globals: Globals, args: RepositoryDumpArgs, move callback: Callback) = "lore_repository_dump_async"
+    fn repository_create(globals: Globals, args: CreateArgs, move callback: Callback) -> i32 = "lore_repository_create"
+    fn repository_create_async(globals: Globals, args: CreateArgs, move callback: Callback) = "lore_repository_create_async"
+    fn repository_delete(globals: Globals, args: RepositoryDeleteArgs, move callback: Callback) -> i32 = "lore_repository_delete"
+    fn repository_delete_async(globals: Globals, args: RepositoryDeleteArgs, move callback: Callback) = "lore_repository_delete_async"
+    fn repository_rename(globals: Globals, args: RepositoryRenameArgs, move callback: Callback) -> i32 = "lore_repository_rename"
+    fn repository_rename_async(globals: Globals, args: RepositoryRenameArgs, move callback: Callback) = "lore_repository_rename_async"
+    fn repository_flush(globals: Globals, args: RepositoryFlushArgs, move callback: Callback) -> i32 = "lore_repository_flush"
+    fn repository_flush_async(globals: Globals, args: RepositoryFlushArgs, move callback: Callback) = "lore_repository_flush_async"
+    fn repository_gc(globals: Globals, args: RepositoryGcArgs, move callback: Callback) -> i32 = "lore_repository_gc"
+    fn repository_gc_async(globals: Globals, args: RepositoryGcArgs, move callback: Callback) = "lore_repository_gc_async"
+    fn repository_release(globals: Globals, args: RepositoryReleaseArgs, move callback: Callback) -> i32 = "lore_repository_release"
+    fn repository_release_async(globals: Globals, args: RepositoryReleaseArgs, move callback: Callback) = "lore_repository_release_async"
+    fn layer_add(globals: Globals, args: LayerAddArgs, move callback: Callback) -> i32 = "lore_layer_add"
+    fn layer_add_async(globals: Globals, args: LayerAddArgs, move callback: Callback) = "lore_layer_add_async"
+    fn layer_remove(globals: Globals, args: LayerRemoveArgs, move callback: Callback) -> i32 = "lore_layer_remove"
+    fn layer_remove_async(globals: Globals, args: LayerRemoveArgs, move callback: Callback) = "lore_layer_remove_async"
+    fn layer_list(globals: Globals, args: LayerListArgs, move callback: Callback) -> i32 = "lore_layer_list"
+    fn layer_list_async(globals: Globals, args: LayerListArgs, move callback: Callback) = "lore_layer_list_async"
+    fn repository_list(globals: Globals, args: RepositoryListArgs, move callback: Callback) -> i32 = "lore_repository_list"
+    fn repository_list_async(globals: Globals, args: RepositoryListArgs, move callback: Callback) = "lore_repository_list_async"
+    fn repository_status(globals: Globals, args: StatusArgs, move callback: Callback) -> i32 = "lore_repository_status"
+    fn repository_status_async(globals: Globals, args: StatusArgs, move callback: Callback) = "lore_repository_status_async"
+    fn repository_store_immutable_query(globals: Globals, args: RepositoryStoreImmutableQueryArgs, move callback: Callback) -> i32 = "lore_repository_store_immutable_query"
+    fn repository_store_immutable_query_async(globals: Globals, args: RepositoryStoreImmutableQueryArgs, move callback: Callback) = "lore_repository_store_immutable_query_async"
+    fn repository_verify_state(globals: Globals, args: RepositoryVerifyStateArgs, move callback: Callback) -> i32 = "lore_repository_verify_state"
+    fn repository_verify_state_async(globals: Globals, args: RepositoryVerifyStateArgs, move callback: Callback) = "lore_repository_verify_state_async"
+    fn revision_commit(globals: Globals, args: CommitArgs, move callback: Callback) -> i32 = "lore_revision_commit"
+    fn revision_commit_async(globals: Globals, args: CommitArgs, move callback: Callback) = "lore_revision_commit_async"
+    fn revision_amend(globals: Globals, args: RevisionAmendArgs, move callback: Callback) -> i32 = "lore_revision_amend"
+    fn revision_amend_async(globals: Globals, args: RevisionAmendArgs, move callback: Callback) = "lore_revision_amend_async"
+    fn revision_info(globals: Globals, args: RevisionInfoArgs, move callback: Callback) -> i32 = "lore_revision_info"
+    fn revision_info_async(globals: Globals, args: RevisionInfoArgs, move callback: Callback) = "lore_revision_info_async"
+    fn revision_diff(globals: Globals, args: RevisionDiffArgs, move callback: Callback) -> i32 = "lore_revision_diff"
+    fn revision_diff_async(globals: Globals, args: RevisionDiffArgs, move callback: Callback) = "lore_revision_diff_async"
+    fn revision_find(globals: Globals, args: RevisionFindArgs, move callback: Callback) -> i32 = "lore_revision_find"
+    fn revision_find_async(globals: Globals, args: RevisionFindArgs, move callback: Callback) = "lore_revision_find_async"
+    fn revision_history(globals: Globals, args: HistoryArgs, move callback: Callback) -> i32 = "lore_revision_history"
+    fn revision_history_async(globals: Globals, args: HistoryArgs, move callback: Callback) = "lore_revision_history_async"
+    fn revision_restore(globals: Globals, args: RevisionRestoreArgs, move callback: Callback) -> i32 = "lore_revision_restore"
+    fn revision_restore_async(globals: Globals, args: RevisionRestoreArgs, move callback: Callback) = "lore_revision_restore_async"
+    fn revision_metadata_clear(globals: Globals, args: RevisionMetadataClearArgs, move callback: Callback) -> i32 = "lore_revision_metadata_clear"
+    fn revision_metadata_clear_async(globals: Globals, args: RevisionMetadataClearArgs, move callback: Callback) = "lore_revision_metadata_clear_async"
+    fn revision_metadata_get(globals: Globals, args: RevisionMetadataGetArgs, move callback: Callback) -> i32 = "lore_revision_metadata_get"
+    fn revision_metadata_get_async(globals: Globals, args: RevisionMetadataGetArgs, move callback: Callback) = "lore_revision_metadata_get_async"
+    fn revision_metadata_list(globals: Globals, args: RevisionMetadataListArgs, move callback: Callback) -> i32 = "lore_revision_metadata_list"
+    fn revision_metadata_list_async(globals: Globals, args: RevisionMetadataListArgs, move callback: Callback) = "lore_revision_metadata_list_async"
+    fn revision_metadata_set(globals: Globals, args: RevisionMetadataSetArgs, move callback: Callback) -> i32 = "lore_revision_metadata_set"
+    fn revision_metadata_set_async(globals: Globals, args: RevisionMetadataSetArgs, move callback: Callback) = "lore_revision_metadata_set_async"
+    fn revision_sync(globals: Globals, args: RevisionSyncArgs, move callback: Callback) -> i32 = "lore_revision_sync"
+    fn revision_sync_async(globals: Globals, args: RevisionSyncArgs, move callback: Callback) = "lore_revision_sync_async"
+    fn revision_bisect(globals: Globals, args: RevisionBisectArgs, move callback: Callback) -> i32 = "lore_revision_bisect"
+    fn revision_bisect_async(globals: Globals, args: RevisionBisectArgs, move callback: Callback) = "lore_revision_bisect_async"
+    fn revision_cherry_pick(globals: Globals, args: RevisionCherryPickArgs, move callback: Callback) -> i32 = "lore_revision_cherry_pick"
+    fn revision_cherry_pick_async(globals: Globals, args: RevisionCherryPickArgs, move callback: Callback) = "lore_revision_cherry_pick_async"
+    fn revision_revert(globals: Globals, args: RevisionRevertArgs, move callback: Callback) -> i32 = "lore_revision_revert"
+    fn revision_revert_async(globals: Globals, args: RevisionRevertArgs, move callback: Callback) = "lore_revision_revert_async"
+    fn revision_revert_abort(globals: Globals, args: RevisionRevertAbortArgs, move callback: Callback) -> i32 = "lore_revision_revert_abort"
+    fn revision_revert_abort_async(globals: Globals, args: RevisionRevertAbortArgs, move callback: Callback) = "lore_revision_revert_abort_async"
+    fn revision_revert_unresolve(globals: Globals, args: RevisionRevertUnresolveArgs, move callback: Callback) -> i32 = "lore_revision_revert_unresolve"
+    fn revision_revert_unresolve_async(globals: Globals, args: RevisionRevertUnresolveArgs, move callback: Callback) = "lore_revision_revert_unresolve_async"
+    fn revision_revert_restart(globals: Globals, args: RevisionRevertRestartArgs, move callback: Callback) -> i32 = "lore_revision_revert_restart"
+    fn revision_revert_restart_async(globals: Globals, args: RevisionRevertRestartArgs, move callback: Callback) = "lore_revision_revert_restart_async"
+    fn revision_revert_resolve(globals: Globals, args: RevisionRevertResolveArgs, move callback: Callback) -> i32 = "lore_revision_revert_resolve"
+    fn revision_revert_resolve_async(globals: Globals, args: RevisionRevertResolveArgs, move callback: Callback) = "lore_revision_revert_resolve_async"
+    fn revision_revert_resolve_mine(globals: Globals, args: RevisionRevertResolveMineArgs, move callback: Callback) -> i32 = "lore_revision_revert_resolve_mine"
+    fn revision_revert_resolve_mine_async(globals: Globals, args: RevisionRevertResolveMineArgs, move callback: Callback) = "lore_revision_revert_resolve_mine_async"
+    fn revision_revert_resolve_theirs(globals: Globals, args: RevisionRevertResolveTheirsArgs, move callback: Callback) -> i32 = "lore_revision_revert_resolve_theirs"
+    fn revision_revert_resolve_theirs_async(globals: Globals, args: RevisionRevertResolveTheirsArgs, move callback: Callback) = "lore_revision_revert_resolve_theirs_async"
+    fn shared_store_create(globals: Globals, args: SharedStoreCreateArgs, move callback: Callback) -> i32 = "lore_shared_store_create"
+    fn shared_store_create_async(globals: Globals, args: SharedStoreCreateArgs, move callback: Callback) = "lore_shared_store_create_async"
+    fn shared_store_info(globals: Globals, args: SharedStoreInfoArgs, move callback: Callback) -> i32 = "lore_shared_store_info"
+    fn shared_store_info_async(globals: Globals, args: SharedStoreInfoArgs, move callback: Callback) = "lore_shared_store_info_async"
+    fn shared_store_list(globals: Globals, args: SharedStoreListArgs, move callback: Callback) -> i32 = "lore_shared_store_list"
+    fn shared_store_list_async(globals: Globals, args: SharedStoreListArgs, move callback: Callback) = "lore_shared_store_list_async"
+    fn shared_store_set_use_automatically(globals: Globals, args: SharedStoreSetUseAutomaticallyArgs, move callback: Callback) -> i32 = "lore_shared_store_set_use_automatically"
+    fn shared_store_set_use_automatically_async(globals: Globals, args: SharedStoreSetUseAutomaticallyArgs, move callback: Callback) = "lore_shared_store_set_use_automatically_async"
+    fn storage_open(globals: Globals, args: StorageOpenArgs, move callback: Callback) -> i32 = "lore_storage_open"
+    fn storage_open_async(globals: Globals, args: StorageOpenArgs, move callback: Callback) = "lore_storage_open_async"
+    fn storage_put(globals: Globals, args: StoragePutArgs, move callback: Callback) -> i32 = "lore_storage_put"
+    fn storage_put_async(globals: Globals, args: StoragePutArgs, move callback: Callback) = "lore_storage_put_async"
+    fn storage_get(globals: Globals, args: StorageGetArgs, move callback: Callback) -> i32 = "lore_storage_get"
+    fn storage_get_async(globals: Globals, args: StorageGetArgs, move callback: Callback) = "lore_storage_get_async"
+    fn storage_get_resolved(globals: Globals, args: StorageGetResolvedArgs, move callback: Callback) -> i32 = "lore_storage_get_resolved"
+    fn storage_get_resolved_async(globals: Globals, args: StorageGetResolvedArgs, move callback: Callback) = "lore_storage_get_resolved_async"
+    fn storage_put_resolved(globals: Globals, args: StoragePutResolvedArgs, move callback: Callback) -> i32 = "lore_storage_put_resolved"
+    fn storage_put_resolved_async(globals: Globals, args: StoragePutResolvedArgs, move callback: Callback) = "lore_storage_put_resolved_async"
+    fn storage_close(globals: Globals, args: StorageCloseArgs, move callback: Callback) -> i32 = "lore_storage_close"
+    fn storage_close_async(globals: Globals, args: StorageCloseArgs, move callback: Callback) = "lore_storage_close_async"
+    fn storage_flush(globals: Globals, args: StorageFlushArgs, move callback: Callback) -> i32 = "lore_storage_flush"
+    fn storage_flush_async(globals: Globals, args: StorageFlushArgs, move callback: Callback) = "lore_storage_flush_async"
+    fn storage_get_metadata(globals: Globals, args: StorageGetMetadataArgs, move callback: Callback) -> i32 = "lore_storage_get_metadata"
+    fn storage_get_metadata_async(globals: Globals, args: StorageGetMetadataArgs, move callback: Callback) = "lore_storage_get_metadata_async"
+    fn storage_obliterate(globals: Globals, args: StorageObliterateArgs, move callback: Callback) -> i32 = "lore_storage_obliterate"
+    fn storage_obliterate_async(globals: Globals, args: StorageObliterateArgs, move callback: Callback) = "lore_storage_obliterate_async"
+    fn storage_mutable_load(globals: Globals, args: StorageMutableLoadArgs, move callback: Callback) -> i32 = "lore_storage_mutable_load"
+    fn storage_mutable_load_async(globals: Globals, args: StorageMutableLoadArgs, move callback: Callback) = "lore_storage_mutable_load_async"
+    fn storage_mutable_store(globals: Globals, args: StorageMutableStoreArgs, move callback: Callback) -> i32 = "lore_storage_mutable_store"
+    fn storage_mutable_store_async(globals: Globals, args: StorageMutableStoreArgs, move callback: Callback) = "lore_storage_mutable_store_async"
+    fn storage_mutable_compare_and_swap(globals: Globals, args: StorageMutableCompareAndSwapArgs, move callback: Callback) -> i32 = "lore_storage_mutable_compare_and_swap"
+    fn storage_mutable_compare_and_swap_async(globals: Globals, args: StorageMutableCompareAndSwapArgs, move callback: Callback) = "lore_storage_mutable_compare_and_swap_async"
+    fn storage_mutable_list(globals: Globals, args: StorageMutableListArgs, move callback: Callback) -> i32 = "lore_storage_mutable_list"
+    fn storage_mutable_list_async(globals: Globals, args: StorageMutableListArgs, move callback: Callback) = "lore_storage_mutable_list_async"
+    fn storage_copy(globals: Globals, args: StorageCopyArgs, move callback: Callback) -> i32 = "lore_storage_copy"
+    fn storage_copy_async(globals: Globals, args: StorageCopyArgs, move callback: Callback) = "lore_storage_copy_async"
+    fn storage_put_file(globals: Globals, args: StoragePutFileArgs, move callback: Callback) -> i32 = "lore_storage_put_file"
+    fn storage_put_file_async(globals: Globals, args: StoragePutFileArgs, move callback: Callback) = "lore_storage_put_file_async"
+    fn storage_get_file(globals: Globals, args: StorageGetFileArgs, move callback: Callback) -> i32 = "lore_storage_get_file"
+    fn storage_get_file_async(globals: Globals, args: StorageGetFileArgs, move callback: Callback) = "lore_storage_get_file_async"
+    fn storage_put_file_resolved(globals: Globals, args: StoragePutFileResolvedArgs, move callback: Callback) -> i32 = "lore_storage_put_file_resolved"
+    fn storage_put_file_resolved_async(globals: Globals, args: StoragePutFileResolvedArgs, move callback: Callback) = "lore_storage_put_file_resolved_async"
+    fn storage_get_file_resolved(globals: Globals, args: StorageGetFileResolvedArgs, move callback: Callback) -> i32 = "lore_storage_get_file_resolved"
+    fn storage_get_file_resolved_async(globals: Globals, args: StorageGetFileResolvedArgs, move callback: Callback) = "lore_storage_get_file_resolved_async"
+    fn storage_upload(globals: Globals, args: StorageUploadArgs, move callback: Callback) -> i32 = "lore_storage_upload"
+    fn storage_upload_async(globals: Globals, args: StorageUploadArgs, move callback: Callback) = "lore_storage_upload_async"
+    fn service_start(globals: Globals, args: ServiceStartArgs, move callback: Callback) -> i32 = "lore_service_start"
+    fn service_start_async(globals: Globals, args: ServiceStartArgs, move callback: Callback) = "lore_service_start_async"
+    fn service_stop(globals: Globals, args: ServiceStopArgs, move callback: Callback) -> i32 = "lore_service_stop"
+    fn service_stop_async(globals: Globals, args: ServiceStopArgs, move callback: Callback) = "lore_service_stop_async"
+    fn service_status(globals: Globals, args: ServiceStatusArgs, move callback: Callback) -> i32 = "lore_service_status"
+    fn service_status_async(globals: Globals, args: ServiceStatusArgs, move callback: Callback) = "lore_service_status_async"
+    fn service_set_executable(globals: Globals, args: ServiceSetExecutableArgs, move callback: Callback) -> i32 = "lore_service_set_executable"
+    fn service_set_executable_async(globals: Globals, args: ServiceSetExecutableArgs, move callback: Callback) = "lore_service_set_executable_async"
+    fn service_set_external_directory(globals: Globals, args: ServiceSetExternalDirectoryArgs, move callback: Callback) -> i32 = "lore_service_set_external_directory"
+    fn service_set_external_directory_async(globals: Globals, args: ServiceSetExternalDirectoryArgs, move callback: Callback) = "lore_service_set_external_directory_async"
+    fn service_set_use_automatically(globals: Globals, args: ServiceSetUseAutomaticallyArgs, move callback: Callback) -> i32 = "lore_service_set_use_automatically"
+    fn service_set_use_automatically_async(globals: Globals, args: ServiceSetUseAutomaticallyArgs, move callback: Callback) = "lore_service_set_use_automatically_async"
+    fn notification_subscribe(globals: Globals, args: NotificationSubscribeArgs, move callback: Callback) -> i32 = "lore_notification_subscribe"
+    fn notification_subscribe_async(globals: Globals, args: NotificationSubscribeArgs, move callback: Callback) = "lore_notification_subscribe_async"
+    fn notification_unsubscribe(globals: Globals, args: NotificationUnsubscribeArgs, move callback: Callback) -> i32 = "lore_notification_unsubscribe"
+    fn notification_unsubscribe_async(globals: Globals, args: NotificationUnsubscribeArgs, move callback: Callback) = "lore_notification_unsubscribe_async"
+    fn log_configure(config: LogConfig) -> i32 = "lore_log_configure"
+    fn cancel_token_create() -> u32 = "lore_cancel_token_create"
+    fn cancel(token: u32) = "lore_cancel"
+    fn cancel_token_destroy(token: u32) = "lore_cancel_token_destroy"
+    fn shutdown() -> i32 = "lore_shutdown"
+    fn set_thread_limit(count: u64) -> i32 = "lore_set_thread_limit"
+    fn set_allocator(alloc: std.ffi.CFn<fn(u64, u64) -> Option<std.ffi.MutPtr<u8>>>, alloc_zeroed: std.ffi.CFn<fn(u64, u64) -> Option<std.ffi.MutPtr<u8>>>, realloc: std.ffi.CFn<fn(Option<std.ffi.MutPtr<u8>>, u64, u64) -> Option<std.ffi.MutPtr<u8>>>, dealloc: std.ffi.CFn<fn(Option<std.ffi.MutPtr<u8>>) -> ()>) -> i32 = "lore_set_allocator"
     fn version() -> std.ffi.CStr = "lore_version"
     fn user_directory() -> std.ffi.CStr = "lore_user_directory"
-    fn shutdown() -> i32 = "lore_shutdown"
-    fn create(globals: Globals, args: CreateArgs, move callback: Callback) = "lore_repository_create_async"
-    fn stage(globals: Globals, args: StageArgs, move callback: Callback) = "lore_file_stage_async"
-    fn commit(globals: Globals, args: CommitArgs, move callback: Callback) = "lore_revision_commit_async"
-    fn status(globals: Globals, args: StatusArgs, move callback: Callback) = "lore_repository_status_async"
-    fn history(globals: Globals, args: HistoryArgs, move callback: Callback) = "lore_revision_history_async"
+    fn repository_metadata_get(globals: Globals, args: RepositoryMetadataGetArgs, move callback: Callback) -> i32 = "lore_repository_metadata_get"
+    fn repository_metadata_get_async(globals: Globals, args: RepositoryMetadataGetArgs, move callback: Callback) = "lore_repository_metadata_get_async"
+    fn repository_metadata_set(globals: Globals, args: RepositoryMetadataSetArgs, move callback: Callback) -> i32 = "lore_repository_metadata_set"
+    fn repository_metadata_set_async(globals: Globals, args: RepositoryMetadataSetArgs, move callback: Callback) = "lore_repository_metadata_set_async"
+    fn repository_metadata_clear(globals: Globals, args: RepositoryMetadataClearArgs, move callback: Callback) -> i32 = "lore_repository_metadata_clear"
+    fn repository_metadata_clear_async(globals: Globals, args: RepositoryMetadataClearArgs, move callback: Callback) = "lore_repository_metadata_clear_async"
+    fn repository_instance_list(globals: Globals, args: RepositoryInstanceListArgs, move callback: Callback) -> i32 = "lore_repository_instance_list"
+    fn repository_instance_list_async(globals: Globals, args: RepositoryInstanceListArgs, move callback: Callback) = "lore_repository_instance_list_async"
+    fn repository_instance_prune(globals: Globals, args: RepositoryInstancePruneArgs, move callback: Callback) -> i32 = "lore_repository_instance_prune"
+    fn repository_instance_prune_async(globals: Globals, args: RepositoryInstancePruneArgs, move callback: Callback) = "lore_repository_instance_prune_async"
+    fn repository_instance_delete(globals: Globals, args: RepositoryInstanceDeleteArgs, move callback: Callback) -> i32 = "lore_repository_instance_delete"
+    fn repository_instance_delete_async(globals: Globals, args: RepositoryInstanceDeleteArgs, move callback: Callback) = "lore_repository_instance_delete_async"
+    fn repository_instance_move(globals: Globals, args: RepositoryInstanceMoveArgs, move callback: Callback) -> i32 = "lore_repository_instance_move"
+    fn repository_instance_move_async(globals: Globals, args: RepositoryInstanceMoveArgs, move callback: Callback) = "lore_repository_instance_move_async"
+    fn repository_instance_clone(globals: Globals, args: RepositoryInstanceCloneArgs, move callback: Callback) -> i32 = "lore_repository_instance_clone"
+    fn repository_instance_clone_async(globals: Globals, args: RepositoryInstanceCloneArgs, move callback: Callback) = "lore_repository_instance_clone_async"
+    fn repository_update_path(globals: Globals, args: RepositoryUpdatePathArgs, move callback: Callback) -> i32 = "lore_repository_update_path"
+    fn repository_update_path_async(globals: Globals, args: RepositoryUpdatePathArgs, move callback: Callback) = "lore_repository_update_path_async"
+    fn repository_config_get(globals: Globals, args: RepositoryConfigGetArgs, move callback: Callback) -> i32 = "lore_repository_config_get"
+    fn repository_config_get_async(globals: Globals, args: RepositoryConfigGetArgs, move callback: Callback) = "lore_repository_config_get_async"
+    fn revision_tree_load(globals: Globals, args: RevisionTreeLoadArgs, move callback: Callback) -> i32 = "lore_revision_tree_load"
+    fn revision_tree_load_async(globals: Globals, args: RevisionTreeLoadArgs, move callback: Callback) = "lore_revision_tree_load_async"
+    fn revision_tree_close(globals: Globals, args: RevisionTreeCloseArgs, move callback: Callback) -> i32 = "lore_revision_tree_close"
+    fn revision_tree_close_async(globals: Globals, args: RevisionTreeCloseArgs, move callback: Callback) = "lore_revision_tree_close_async"
+    fn revision_tree_resolve_path(globals: Globals, args: RevisionTreeResolvePathArgs, move callback: Callback) -> i32 = "lore_revision_tree_resolve_path"
+    fn revision_tree_resolve_path_async(globals: Globals, args: RevisionTreeResolvePathArgs, move callback: Callback) = "lore_revision_tree_resolve_path_async"
+    fn revision_tree_list_children(globals: Globals, args: RevisionTreeListChildrenArgs, move callback: Callback) -> i32 = "lore_revision_tree_list_children"
+    fn revision_tree_list_children_async(globals: Globals, args: RevisionTreeListChildrenArgs, move callback: Callback) = "lore_revision_tree_list_children_async"
+    fn revision_tree_node_info(globals: Globals, args: RevisionTreeNodeInfoArgs, move callback: Callback) -> i32 = "lore_revision_tree_node_info"
+    fn revision_tree_node_info_async(globals: Globals, args: RevisionTreeNodeInfoArgs, move callback: Callback) = "lore_revision_tree_node_info_async"
+    fn revision_tree_info(globals: Globals, args: RevisionTreeInfoArgs, move callback: Callback) -> i32 = "lore_revision_tree_info"
+    fn revision_tree_info_async(globals: Globals, args: RevisionTreeInfoArgs, move callback: Callback) = "lore_revision_tree_info_async"
+    fn revision_tree_node_path(globals: Globals, args: RevisionTreeNodePathArgs, move callback: Callback) -> i32 = "lore_revision_tree_node_path"
+    fn revision_tree_node_path_async(globals: Globals, args: RevisionTreeNodePathArgs, move callback: Callback) = "lore_revision_tree_node_path_async"
+    fn revision_tree_add(globals: Globals, args: RevisionTreeAddArgs, move callback: Callback) -> i32 = "lore_revision_tree_add"
+    fn revision_tree_add_async(globals: Globals, args: RevisionTreeAddArgs, move callback: Callback) = "lore_revision_tree_add_async"
+    fn revision_tree_delete(globals: Globals, args: RevisionTreeDeleteArgs, move callback: Callback) -> i32 = "lore_revision_tree_delete"
+    fn revision_tree_delete_async(globals: Globals, args: RevisionTreeDeleteArgs, move callback: Callback) = "lore_revision_tree_delete_async"
+    fn revision_tree_modify(globals: Globals, args: RevisionTreeModifyArgs, move callback: Callback) -> i32 = "lore_revision_tree_modify"
+    fn revision_tree_modify_async(globals: Globals, args: RevisionTreeModifyArgs, move callback: Callback) = "lore_revision_tree_modify_async"
+    fn revision_tree_move(globals: Globals, args: RevisionTreeMoveArgs, move callback: Callback) -> i32 = "lore_revision_tree_move"
+    fn revision_tree_move_async(globals: Globals, args: RevisionTreeMoveArgs, move callback: Callback) = "lore_revision_tree_move_async"
+    fn revision_tree_metadata_set(globals: Globals, args: RevisionTreeMetadataSetArgs, move callback: Callback) -> i32 = "lore_revision_tree_metadata_set"
+    fn revision_tree_metadata_set_async(globals: Globals, args: RevisionTreeMetadataSetArgs, move callback: Callback) = "lore_revision_tree_metadata_set_async"
+    fn revision_tree_metadata_get(globals: Globals, args: RevisionTreeMetadataGetArgs, move callback: Callback) -> i32 = "lore_revision_tree_metadata_get"
+    fn revision_tree_metadata_get_async(globals: Globals, args: RevisionTreeMetadataGetArgs, move callback: Callback) = "lore_revision_tree_metadata_get_async"
+    fn revision_tree_metadata_clear(globals: Globals, args: RevisionTreeMetadataClearArgs, move callback: Callback) -> i32 = "lore_revision_tree_metadata_clear"
+    fn revision_tree_metadata_clear_async(globals: Globals, args: RevisionTreeMetadataClearArgs, move callback: Callback) = "lore_revision_tree_metadata_clear_async"
+    fn revision_tree_commit(globals: Globals, args: RevisionTreeCommitArgs, move callback: Callback) -> i32 = "lore_revision_tree_commit"
+    fn revision_tree_commit_async(globals: Globals, args: RevisionTreeCommitArgs, move callback: Callback) = "lore_revision_tree_commit_async"
+    fn revision_graph_revision_resolve(globals: Globals, args: RevisionGraphRevisionResolveArgs, move callback: Callback) -> i32 = "lore_revision_graph_revision_resolve"
+    fn revision_graph_revision_resolve_async(globals: Globals, args: RevisionGraphRevisionResolveArgs, move callback: Callback) = "lore_revision_graph_revision_resolve_async"
+    fn revision_graph_branch_resolve(globals: Globals, args: RevisionGraphBranchResolveArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_resolve"
+    fn revision_graph_branch_resolve_async(globals: Globals, args: RevisionGraphBranchResolveArgs, move callback: Callback) = "lore_revision_graph_branch_resolve_async"
+    fn revision_graph_branch_list(globals: Globals, args: RevisionGraphBranchListArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_list"
+    fn revision_graph_branch_list_async(globals: Globals, args: RevisionGraphBranchListArgs, move callback: Callback) = "lore_revision_graph_branch_list_async"
+    fn revision_graph_branch_metadata_get(globals: Globals, args: RevisionGraphBranchMetadataGetArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_metadata_get"
+    fn revision_graph_branch_metadata_get_async(globals: Globals, args: RevisionGraphBranchMetadataGetArgs, move callback: Callback) = "lore_revision_graph_branch_metadata_get_async"
+    fn revision_graph_branch_metadata_set(globals: Globals, args: RevisionGraphBranchMetadataSetArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_metadata_set"
+    fn revision_graph_branch_metadata_set_async(globals: Globals, args: RevisionGraphBranchMetadataSetArgs, move callback: Callback) = "lore_revision_graph_branch_metadata_set_async"
+    fn revision_graph_branch_create(globals: Globals, args: RevisionGraphBranchCreateArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_create"
+    fn revision_graph_branch_create_async(globals: Globals, args: RevisionGraphBranchCreateArgs, move callback: Callback) = "lore_revision_graph_branch_create_async"
+    fn revision_graph_branch_archive(globals: Globals, args: RevisionGraphBranchArchiveArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_archive"
+    fn revision_graph_branch_archive_async(globals: Globals, args: RevisionGraphBranchArchiveArgs, move callback: Callback) = "lore_revision_graph_branch_archive_async"
+    fn revision_graph_branch_sync(globals: Globals, args: RevisionGraphBranchSyncArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_sync"
+    fn revision_graph_branch_sync_async(globals: Globals, args: RevisionGraphBranchSyncArgs, move callback: Callback) = "lore_revision_graph_branch_sync_async"
+    fn revision_graph_branch_push(globals: Globals, args: RevisionGraphBranchPushArgs, move callback: Callback) -> i32 = "lore_revision_graph_branch_push"
+    fn revision_graph_branch_push_async(globals: Globals, args: RevisionGraphBranchPushArgs, move callback: Callback) = "lore_revision_graph_branch_push_async"
+    fn set_compression_mode(mode: u32) -> i32 = "lore_set_compression_mode"
+    fn set_compression_level(level: i32) -> i32 = "lore_set_compression_level"
 }

@@ -15,9 +15,13 @@ mkdir "$work/out"
 curl -fsSL "$url" -o "$work/$asset"
 echo "$sha256  $work/$asset" | shasum -a 256 -c - >/dev/null
 tar -xzf "$work/$asset" -C "$work/out"
+# Install from the same archive that a future ffi.archives entry will fetch.
+package="blood-$asset"
+python3 tools/repack.py "$work/out" "$work/$package"
+mkdir -p build "$work/vendor"
+tar -xzf "$work/$package" -C "$work/vendor"
+mv "$work/$package" "build/$package"
 rm -rf lore/vendor
-mkdir -p lore/vendor/lib lore/vendor/include
-mv "$work/out/liblore.dylib" lore/vendor/lib/
-mv "$work/out/lore.h" lore/vendor/include/
-mv "$work/out/LICENSE.txt" "$work/out/THIRD-PARTY-NOTICES.txt" lore/vendor/
+mv "$work/vendor" lore/vendor
 echo "fetch-lore: Lore $version in lore/vendor"
+shasum -a 256 "build/$package"

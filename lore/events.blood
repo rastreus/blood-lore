@@ -1,24 +1,7 @@
 /// How a call's events get from Lore's threads to the caller. Lore lends an event to the callback and
 /// takes it back when the callback returns, so the callback copies it into a pipe, and the caller
-/// blocks on the other end until the call's `END`. No memory is shared between the two threads.
+/// blocks on the other end until the call's `LORE_EVENT_END`. No memory is shared between the two threads.
 namespace lore
-
-// `lore_event_tag_t`, as clang numbers it in the 0.16.0 header
-pub const COMPLETE: u32 = 2
-pub const METADATA: u32 = 3
-pub const LOG: u32 = 4
-pub const END: u32 = 5
-pub const STAGE_FILE: u32 = 107
-pub const PATH_IGNORE: u32 = 132
-pub const REPOSITORY_CREATE: u32 = 133
-pub const STATUS_REVISION: u32 = 153
-pub const STATUS_FILE: u32 = 154
-pub const STATUS_COUNT: u32 = 155
-pub const COMMIT_REVISION: u32 = 161
-pub const HISTORY_ENTRY: u32 = 167
-
-/// `LORE_METADATA_TYPE_STRING`.
-pub const TEXT_VALUE: u32 = 6
 
 /// `sizeof(lore_event_t)`, and where its union begins.
 priv const EVENT_BYTES: u64 = 304
@@ -59,14 +42,14 @@ pub struct Failure {
 /// Where the strings sit in the union, for the tags the spike reads.
 priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
     match tag {
-        COMPLETE => [16]
-        LOG => [32]
-        STAGE_FILE => [0, 16]
-        PATH_IGNORE => [0]
-        REPOSITORY_CREATE => [16, 32]
-        STATUS_REVISION => [32]
-        STATUS_FILE => [0]
-        METADATA => if std.bytes.load_u32_le(event, DATA + 16) == TEXT_VALUE { [0, 24] } else { [0] }
+        LORE_EVENT_COMPLETE => [16]
+        LORE_EVENT_LOG => [32]
+        LORE_EVENT_FILE_STAGE_FILE => [0, 16]
+        LORE_EVENT_PATH_IGNORE => [0]
+        LORE_EVENT_REPOSITORY_CREATE => [16, 32]
+        LORE_EVENT_REPOSITORY_STATUS_REVISION => [32]
+        LORE_EVENT_REPOSITORY_STATUS_FILE => [0]
+        LORE_EVENT_METADATA => if std.bytes.load_u32_le(event, DATA + 16) == LORE_METADATA_TYPE_STRING { [0, 24] } else { [0] }
         _ => []
     }
 }
@@ -122,7 +105,7 @@ pub fn Pump.callback(p: Pump) -> Callback needs { Sys } {
 }
 
 /// Blocks until the call ends, and gives back what it said before then. Every Lore call sends
-/// `COMPLETE` and then `END`, exactly once each, even one it refuses to start.
+/// `LORE_EVENT_COMPLETE` and then `LORE_EVENT_END`, exactly once each, even one it refuses to start.
 pub fn Pump.wait(move p: Pump) -> Vec<Event> needs { Sys } fails { Failure, std.os.Errno, std.Malformed } {
     let Pump { ends } = move p
     defer {
@@ -133,8 +116,8 @@ pub fn Pump.wait(move p: Pump) -> Vec<Event> needs { Sys } fails { Failure, std.
     let failure: Option<Failure> = .None
     while true {
         let event = next(ends.read)?
-        if event.tag == END { break }
-        if event.tag == COMPLETE {
+        if event.tag == LORE_EVENT_END { break }
+        if event.tag == LORE_EVENT_COMPLETE {
             let code = std.bytes.load_i32_le(event.data, 0)
             if code != 0 { failure = .Some(Failure { code, message: event.texts[0].clone() }) }
         } else {

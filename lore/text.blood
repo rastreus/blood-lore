@@ -1,0 +1,11 @@
+namespace lore
+
+/// A Lore string for `s`, which lives as long as the arena it is made in. Lore copies a call's
+/// arguments before the call returns, so the arena need only outlast the call that starts the work.
+pub fn Text.of(s: str) -> Text needs { std.mem.Arena } fails { std.Malformed } {
+    if s.is_empty() { return Text {} }
+    let c = std.ffi.CStr.from_str(s)?
+    Text { at: c.as_ptr(), len: s.len() }
+}
+
+pub const OWN_STORE: u32 = LORE_SHARED_STORE_MODE_DISABLED

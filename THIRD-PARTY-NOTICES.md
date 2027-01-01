@@ -9,7 +9,7 @@ work with its own license.
 - License: MIT
 - Copyright (c) 2026 Epic Games, Inc.
 
-`lore/capi.blood` and the event tags in `lore/events.blood` declare functions, structures and constants
+The generated declarations in `lore/capi.blood` cover functions, structures and constants
 from Lore's `lore.h`. No Lore source or binary is in this repository. `fetch-lore.sh` downloads the
 official release, and puts Lore's own `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` beside the library in
 `lore/vendor/`. Anything that ships `liblore.dylib` has to ship those two files with it.

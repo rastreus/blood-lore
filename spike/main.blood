@@ -50,37 +50,37 @@ priv fn run(dir: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } f
 
     std.sys.Fs.make_dir_all(dir)?
     let made = create(dir)?
-    let repository = find(made, lore.REPOSITORY_CREATE)?
+    let repository = find(made, lore.LORE_EVENT_REPOSITORY_CREATE)?
     say("2 created: ${repository.texts[0]} at ${repository.texts[1]}, id ${hex(repository.data[0..16])}")?
 
     std.sys.write_text("$dir/$NOTE", "Written by Blood, kept by Lore.\n")?
     let staged = stage(dir)?
     // Lore calls a stage that found nothing a success, and says so only in this event
-    if tally(staged, lore.PATH_IGNORE) != 0 { fail Wrong { what: "Lore ignored the path it was given" } }
-    let file = find(staged, lore.STAGE_FILE)?
+    if tally(staged, lore.LORE_EVENT_PATH_IGNORE) != 0 { fail Wrong { what: "Lore ignored the path it was given" } }
+    let file = find(staged, lore.LORE_EVENT_FILE_STAGE_FILE)?
     say("3 staged: ${file.texts[1]}, action ${std.bytes.load_u32_le(file.data, 32)}")?
-    let revision = find(commit(dir)?, lore.COMMIT_REVISION)?
+    let revision = find(commit(dir)?, lore.LORE_EVENT_REVISION_COMMIT_REVISION)?
     let id = hex(revision.data[32..64])
     let number = std.bytes.load_u64_le(revision.data, 64)
     say("  committed: revision $number, $id")?
 
     let entry = history(dir)?
-    let seen = find(entry, lore.HISTORY_ENTRY)?
+    let seen = find(entry, lore.LORE_EVENT_REVISION_HISTORY_ENTRY)?
     let seen_id = hex(seen.data[0..32])
     say("4 history: revision ${std.bytes.load_u64_le(seen.data, 32)}, $seen_id")?
     for m in entry {
-        if m.tag == lore.METADATA && m.texts.len() == 2 { say("    ${m.texts[0]}: ${m.texts[1]}")? }
+        if m.tag == lore.LORE_EVENT_METADATA && m.texts.len() == 2 { say("    ${m.texts[0]}: ${m.texts[1]}")? }
     }
     if seen_id != id { fail Wrong { what: "history's newest revision is not the one committed" } }
     if !says(entry, MESSAGE) { fail Wrong { what: "the commit message did not come back" } }
 
     let now = status(dir)?
-    let at = find(now, lore.STATUS_REVISION)?
-    let count = find(now, lore.STATUS_COUNT)?
+    let at = find(now, lore.LORE_EVENT_REPOSITORY_STATUS_REVISION)?
+    let count = find(now, lore.LORE_EVENT_REPOSITORY_STATUS_COUNT)?
     say("  status: ${at.texts[0]} at revision ${std.bytes.load_u64_le(at.data, 80)}, ${hex(at.data[48..80])}")?
-    say("    files in the tree: ${std.bytes.load_u64_le(count.data, 8)}, changed on disk: ${tally(now, lore.STATUS_FILE)}")?
+    say("    files in the tree: ${std.bytes.load_u64_le(count.data, 8)}, changed on disk: ${tally(now, lore.LORE_EVENT_REPOSITORY_STATUS_FILE)}")?
     if hex(at.data[48..80]) != id { fail Wrong { what: "status is not at the committed revision" } }
-    if std.bytes.load_u64_le(count.data, 8) != 1 || tally(now, lore.STATUS_FILE) != 0 {
+    if std.bytes.load_u64_le(count.data, 8) != 1 || tally(now, lore.LORE_EVENT_REPOSITORY_STATUS_FILE) != 0 {
         fail Wrong { what: "the tree should hold one file, unchanged" }
     }
 
@@ -114,7 +114,7 @@ priv fn create(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails 
         let g = globals(dir)?
         let args = lore.CreateArgs { repository_url: lore.Text.of("spike")?, use_shared_store: lore.OWN_STORE, ..lore.CreateArgs {} }
         let pump = lore.Pump.open()?
-        lore.Capi.create(g, args, move pump.callback())
+        lore.Capi.repository_create_async(g, args, move pump.callback())
         lore.Pump.wait(move pump)?
     }
 }
@@ -129,7 +129,7 @@ priv fn stage(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails {
         let _ = lore.Sys.fill(paths, [note], 16)
         let args = lore.StageArgs { paths: lore.Texts { at: paths, count: 1 }, ..lore.StageArgs {} }
         let pump = lore.Pump.open()?
-        lore.Capi.stage(g, args, move pump.callback())
+        lore.Capi.file_stage_async(g, args, move pump.callback())
         lore.Pump.wait(move pump)?
     }
 }
@@ -139,7 +139,7 @@ priv fn commit(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails 
         let g = globals(dir)?
         let args = lore.CommitArgs { message: lore.Text.of(MESSAGE)?, ..lore.CommitArgs {} }
         let pump = lore.Pump.open()?
-        lore.Capi.commit(g, args, move pump.callback())
+        lore.Capi.revision_commit_async(g, args, move pump.callback())
         lore.Pump.wait(move pump)?
     }
 }
@@ -149,7 +149,7 @@ priv fn status(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails 
         let g = globals(dir)?
         let args = lore.StatusArgs { staged: 1, scan: 1, count: 1, ..lore.StatusArgs {} }
         let pump = lore.Pump.open()?
-        lore.Capi.status(g, args, move pump.callback())
+        lore.Capi.repository_status_async(g, args, move pump.callback())
         lore.Pump.wait(move pump)?
     }
 }
@@ -159,7 +159,7 @@ priv fn history(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails
         let g = globals(dir)?
         let args = lore.HistoryArgs { length: 1, ..lore.HistoryArgs {} }
         let pump = lore.Pump.open()?
-        lore.Capi.history(g, args, move pump.callback())
+        lore.Capi.revision_history_async(g, args, move pump.callback())
         lore.Pump.wait(move pump)?
     }
 }
@@ -178,7 +178,7 @@ priv fn tally(events: Vec<lore.Event>, tag: u32) -> u64 {
 }
 
 priv fn says(events: Vec<lore.Event>, text: str) -> bool {
-    for e in events { if e.tag == lore.METADATA && e.texts.contains(text) { return true } }
+    for e in events { if e.tag == lore.LORE_EVENT_METADATA && e.texts.contains(text) { return true } }
     false
 }
 
