@@ -12,6 +12,7 @@ priv const TRACE_BYTES: u64 = 40
 pub shareable extern service Sys {
     fn peek(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
     fn fill(to: u64, @ptr from: [Text], bytes: u64) -> u64 = "memcpy"
+    fn fill_u32(to: u64, @ptr from: [u32], bytes: u64) -> u64 = "memcpy"
     fn calloc(count: u64, size: u64) -> u64 = "calloc"
     fn free(at: u64) = "free"
     fn pipe(mut ends: Ends) -> i32 fails { std.os.Errno } = "pipe"
@@ -81,6 +82,12 @@ priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
         LORE_EVENT_REVERT_RESOLVE_FILE => [0]
         LORE_EVENT_REVERT_UNRESOLVE_FILE => [0]
         LORE_EVENT_CHERRY_PICK_CONFLICT_FILE => [0]
+        LORE_EVENT_METADATA_CLEAR_FILE => [0]
+        LORE_EVENT_FILE_DEPENDENCY_ADD_ENTRY => [0, 16]
+        LORE_EVENT_FILE_DEPENDENCY_REMOVE_ENTRY => [0, 16]
+        LORE_EVENT_FILE_DEPENDENCY_LIST_FILE => [0]
+        LORE_EVENT_FILE_DEPENDENCY_LIST_FILE_END => [0]
+        LORE_EVENT_FILE_DEPENDENCY_LIST_ENTRY => [0]
         LORE_EVENT_METADATA => if std.bytes.load_u32_le(event, DATA + 16) == LORE_METADATA_TYPE_STRING { [0, 24] } else { [0] }
         _ => []
     }
@@ -108,6 +115,16 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
     let tag = std.bytes.load_u32_le(raw, 0)
     let at = texts_at(tag, raw)
 
+    // Append the nested lore_string_array_t after the event's fixed strings.
+    let tags: u64 = match tag {
+        LORE_EVENT_FILE_DEPENDENCY_ADD_ENTRY => DATA + 32
+        LORE_EVENT_FILE_DEPENDENCY_REMOVE_ENTRY => DATA + 32
+        LORE_EVENT_FILE_DEPENDENCY_LIST_ENTRY => DATA + 16
+        _ => 0
+    }
+    let ptr = if tags == 0 { 0 } else { std.bytes.load_u64_le(raw, tags) }
+    let count = if ptr == 0 { 0 } else { std.bytes.load_u64_le(raw, tags + 8) }
+
     let has_binary_blob = tag == LORE_EVENT_METADATA && std.bytes.load_u32_le(raw, DATA + 16) == LORE_METADATA_TYPE_BINARY
     let blob_count: u32 = if has_binary_blob { 1 } else { 0 }
 
@@ -120,7 +137,7 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
 
     let frame = std.bytes.Bytes.with_capacity(EVENT_BYTES + 128)
     frame.push_u32_le(tag)
-    frame.push_u32_le(at.len().to_u32())
+    frame.push_u32_le((at.len() + count).to_u32())
     frame.push_u32_le(blob_count)
     frame.push_u32_le(trace_count_u64.to_u32())
     frame.push_bytes(raw[DATA..EVENT_BYTES])
@@ -129,6 +146,12 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
         let from = std.bytes.load_u64_le(raw, DATA + offset)
         let len = std.bytes.load_u64_le(raw, DATA + offset + 8)
         push_remote_bytes(mut frame, from, len)
+    }
+
+    for i in 0..count {
+        let text: [u8; 16] = [0; 16]
+        let _ = Sys.peek(mut text, ptr + i * 16, 16)
+        push_remote_bytes(mut frame, std.bytes.load_u64_le(text, 0), std.bytes.load_u64_le(text, 8))
     }
 
     if has_binary_blob {

@@ -60,6 +60,7 @@ priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lo
     expect(unchanged == synced, "sync", "no-op lost target")?
     check_revisions(copy, first, second, "note.txt", "first", "second revision")?
     check_assets(base, remote)?
+    server_provenance(base, remote)?
     check_remote_findings(base, remote)?
     check_two_writer_conflict(base, remote)?
     check_remote_branches(base, remote)?

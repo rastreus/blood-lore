@@ -1,0 +1,153 @@
+namespace integration
+
+priv fn provenance() -> Map<str, lore.MetadataValue> {
+    let record = Map.new<str, lore.MetadataValue>()
+    record.insert("scene", .String("world.scene"))
+    record.insert("seed", .Number(4242))
+    record.insert("hdr", .Bool(true))
+    record.insert("source", .Hash([171; 32]))
+    record.insert("project", .Context([12; 16]))
+    record.insert("settings", .String("cinéma / 3840×2160 / samples=64"))
+    record
+}
+
+priv fn check_provenance(repo: lore.Repository) -> lore.Revision needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let record = provenance()
+    std.sys.write_text("${repo.path}/paint.png", "paint")?
+    let _ = repo.stage(["paint.png"])?
+    repo.set_revision_metadata(record)?
+    repo.clear_revision_metadata()?
+    expect(repo.revision_metadata()?.is_empty(), "clear revision", "still staged")?
+    let first = repo.commit("Inputs")?
+    expect(repo.revision_metadata()? == first.metadata, "revision", "current metadata differs")?
+    expect(!first.metadata.contains("seed"), "clear revision", "survived commit")?
+    std.sys.write_text("${repo.path}/world.scene", "scene")?
+    std.sys.write_text("${repo.path}/frame.png", "frame")?
+    let _ = repo.stage(["frame.png", "world.scene"])?
+    repo.set_revision_metadata(record)?
+    expect(repo.revision_metadata(.None, .Some("seed"))?.lookup("seed") == .Some(.Number(4242)), "revision", "staged seed")?
+    expect(repo.revision_metadata()? == record, "revision", "staged values differ")?
+    repo.set_file_metadata(["frame.png", "world.scene"], record)?
+    for path in ["frame.png", "world.scene"] {
+        expect(repo.file_metadata_list(path)? == record, "file", "staged values differ on $path")?
+    }
+    repo.clear_file_metadata("world.scene")?
+    expect(repo.file_metadata_list("world.scene")?.is_empty(), "clear file", "still staged")?
+    pass("typed metadata staged and cleared")?
+    repo.add_file_dependencies("world.scene", [.{ path: "paint.png", tags: ["texture"] }])?
+    repo.add_file_dependencies("frame.png", [.{ path: "world.scene", tags: ["scene", "input"] }, .{ path: "paint.png" }])?
+    let staged = repo.file_dependencies(["frame.png"])?
+    expect(staged.len() == 2 && staged.contains(.{ root: "frame.png", path: "paint.png", tags: [], depth: 0 }), "add", "missing untagged edge")?
+    repo.remove_file_dependencies("frame.png", [.{ path: "paint.png" }])?
+    let second = repo.commit("Render")?
+    std.sys.write_text("${repo.path}/paint.png", "more paint")?
+    let _ = repo.stage(["paint.png"])?
+    let _ = repo.commit("Next")?
+    verify_provenance(repo, second)?
+    if repo.config.offline { offline_metadata(repo)? }
+    second
+}
+
+priv fn verify_provenance(repo: lore.Repository, render: lore.Revision) needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let rev = lore.RevisionSpecifier.id(render.id)
+    let record = provenance()
+    expect(repo.revision_metadata(.Some(rev.clone()))? == render.metadata, "revision", "metadata differs")?
+    for k in record.keys_view() {
+        expect(render.metadata.lookup(k) == record.lookup(k), "commit", "missing $k")?
+        expect(repo.revision_metadata(.Some(rev.clone()), .Some(k.clone()))?.lookup(k) == record.lookup(k), "revision", "wrong $k")?
+    }
+    for n in [1u64, 3] {
+        let other = repo.revision_metadata(.Some(lore.RevisionSpecifier.number(n)))?
+        for k in record.keys_view() {
+            expect(!other.contains(k), "revision", "$k leaked to $n")?
+        }
+    }
+    let listed = repo.file_metadata_list("frame.png", .Some(rev.clone()))?
+    expect(listed.len() == record.len() + 1 && listed.contains("dependencies"), "file", "missing graph metadata")?
+    for k in record.keys_view() {
+        expect(listed.lookup(k) == record.lookup(k), "file", "historical value differs for $k")?
+    }
+    expect(repo.file_metadata("frame.png", "seed")? == .Some(.Number(4242)), "file", "seed differs")?
+    expect(repo.file_metadata("frame.png", "missing")?.is_none(), "file", "missing value")?
+    pass("revision metadata isolated to main@2 ${render.id}, file metadata matches")?
+    let edges = repo.file_dependencies(["frame.png", "world.scene"], .{ revision: .Some(rev) })?
+    expect(edges.contains(.{ root: "frame.png", path: "world.scene", depth: 0, tags: ["input", "scene"] }), "graph", "scene edge")?
+    expect(edges.contains(.{ root: "world.scene", path: "paint.png", depth: 0, tags: ["texture"] }), "graph", "texture edge")?
+    expect(edges.len() == 2, "graph", "expected two edges, got ${edges.len()}")?
+    let closure = repo.file_dependencies(["frame.png"], .{ recursive: true })?
+    expect(closure.contains(.{ root: "frame.png", path: "paint.png", depth: 1, tags: [] }), "graph", "transitive edge")?
+    let filtered = repo.file_dependencies(["frame.png"], .{ tags: ["texture"] })?
+    let matches = repo.file_dependencies(["frame.png"], .{ tags: ["scene"] })?
+    expect(matches.len() == 1 && matches[0].path == "world.scene", "graph", "matching tag")?
+    expect(filtered.is_empty(), "graph", "non-matching tag")?
+    expect(closure.len() == 2, "graph", "recursive count")?
+    let reverse = repo.file_dependencies(["paint.png"], .{ reverse: true })?
+    expect(reverse.len() == 1 && reverse[0].path == "world.scene", "graph", "reverse")?
+    pass("three-file dependency graph")?
+}
+
+priv fn server_provenance(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let url = "$remote/provenance"
+    let config = lore.Repository.Config { identity: .Some(WHO), offline: false }
+    std.sys.Fs.make_dir_all("$base/assets")?
+    let repo = lore.Repository.create("$base/assets", .{ name: url.clone(), config })?
+    let render = check_provenance(repo)?
+    let pushed = repo.push()?
+    expect(pushed.revision_number == .Some(3), "push", "expected three revisions")?
+    repo.set_branch_metadata(provenance(), .Some("main"))?
+    repo.set_repository_metadata(provenance())?
+    let copy = lore.Repository.clone_from(url, "$base/assets-copy")?
+    verify_provenance(copy, render)?
+    expect(copy.file_metadata_list("frame.png")? == repo.file_metadata_list("frame.png")?, "clone", "file maps differ")?
+    let offline = lore.Repository.open(copy.path, .{})?
+    let denied: Option<lore.Error> = try {
+        offline.set_branch_metadata(provenance())?
+        .None
+    } catch { e => .Some(e) }
+    expect(denied is .Some(e) && e.kind == .NoRemote && e.code == 111, "offline clone", "expected NoRemote")?
+    copy.clear_branch_metadata(.Some([]))?
+    copy.clear_repository_metadata(.Some([]))?
+    let branch = copy.branch_metadata()?
+    let project = copy.repository_metadata()?
+    let values = provenance()
+    for key in values.keys_view() {
+        expect(branch.lookup(key) == values.lookup(key), "branch", "wrong $key")?
+        expect(project.lookup(key) == values.lookup(key), "repository", "wrong $key")?
+    }
+    copy.clear_branch_metadata(.Some(["seed"]))?
+    copy.clear_repository_metadata(.Some(["seed"]))?
+    expect(!copy.branch_metadata()?.contains("seed"), "branch", "seed survived")?
+    expect(!copy.repository_metadata()?.contains("seed"), "repository", "seed survived")?
+    expect(copy.branch_metadata(.Some("main"), .Some("scene"))?.lookup("scene") == values.lookup("scene"), "branch", "lost scene")?
+    expect(copy.repository_metadata(.Some("scene"))?.lookup("scene") == values.lookup("scene"), "repository", "lost scene")?
+    copy.clear_branch_metadata()?
+    copy.clear_repository_metadata()?
+    expect(!copy.branch_metadata()?.contains("scene"), "branch", "scene survived")?
+    expect(!copy.repository_metadata()?.contains("scene"), "repository", "scene survived")?
+    let fresh = lore.Repository.clone_from(url, "$base/cleared")?
+    expect(!fresh.branch_metadata()?.contains("scene") && !fresh.repository_metadata()?.contains("scene"), "cleared clone", "scene survived")?
+    pass("branch and repository metadata across clients")?
+}
+
+priv fn offline_metadata(repo: lore.Repository) needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    expect(repo.branch_metadata()?.lookup("name") == .Some(.String("main")), "offline branch", "name")?
+    expect(repo.repository_metadata()?.lookup("name") == .Some(.String("assets")), "offline repository", "name")?
+    for operation in ["set branch", "clear branch", "set repository", "clear repository"] {
+        let denied: Option<lore.Error> = try {
+            match operation {
+                "set branch" => repo.set_branch_metadata(provenance())?
+                "clear branch" => repo.clear_branch_metadata()?
+                "set repository" => repo.set_repository_metadata(provenance())?
+                _ => repo.clear_repository_metadata()?
+            }
+            .None
+        } catch { e => .Some(e) }
+        expect(denied is .Some(e) && e.kind == .NoRemote && e.code == 111, operation, "expected NoRemote")?
+    }
+    pass("offline branch and repository reads, writes refused with NoRemote (111)")?
+    let cycle: Option<lore.Error> = try {
+        repo.add_file_dependencies("paint.png", [.{ path: "frame.png" }])?
+        .None
+    } catch { e => .Some(e) }
+    expect(cycle is .Some(e) && e.code == 3 && e.kind == .InvalidArguments, "cycle", "expected InvalidArguments")?
+}

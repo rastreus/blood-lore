@@ -1,0 +1,37 @@
+namespace lore
+
+test "metadata formats preserve unsigned, boolean and fixed-width values" {
+    let (number, digits) = metadata_text("seed", .Number(std.u64.MAX))?
+    assert number == LORE_METADATA_TYPE_NUMERIC && digits == "18446744073709551615"
+    let (boolean, flag) = metadata_text("hdr", .Bool(false))?
+    assert boolean == LORE_METADATA_TYPE_BOOLEAN && flag == "false"
+    let (hash, hex) = metadata_text("source", .Hash([171; 32]))?
+    assert hash == LORE_METADATA_TYPE_HASH && hex.len() == 64 && hex.starts_with("abab")
+    let (context, id) = metadata_text("project", .Context([1; 16]))?
+    assert context == LORE_METADATA_TYPE_CONTEXT && id == "01010101010101010101010101010101"
+}
+
+test "metadata text setters refuse raw bytes and addresses" {
+    let values: Vec<MetadataValue> = [.Binary([255]), .Address(.{ hash: [1; 32], context: [2; 16] })]
+    for value in values {
+        let error: Option<Error> = try {
+            let _ = metadata_text("asset", value)?
+            .None
+        } catch { e => .Some(e) }
+        assert error is .Some(e) && e.kind == .NotSupported && e.code == 9
+    }
+}
+
+test "dependency entries belong only to the open file and preserve tags and depth" {
+    let entries: Vec<DependencyEntry> = []
+    let root = ""
+    let entry = blank_event(LORE_EVENT_FILE_DEPENDENCY_LIST_ENTRY, ["sample", "audio", "mix"])
+    put_u32_le(mut entry.data, 32, 257)
+    dependency_event(mut entries, mut root, entry)
+    dependency_event(mut entries, mut root, blank_event(LORE_EVENT_FILE_DEPENDENCY_LIST_FILE, ["song"]))
+    dependency_event(mut entries, mut root, entry)
+    dependency_event(mut entries, mut root, blank_event(LORE_EVENT_FILE_DEPENDENCY_LIST_FILE_END))
+    dependency_event(mut entries, mut root, entry)
+    assert entries.len() == 1
+    assert entries[0] == DependencyEntry { root: "song", path: "sample", tags: ["audio", "mix"], depth: 257 }
+}

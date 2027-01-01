@@ -101,3 +101,17 @@ priv fn build_globals(path: str, config: Repository.Config, force_offline: bool 
         ..Globals {}
     }
 }
+
+/// Stationary C storage for metadata formats and per-item counts. Pair with defer.
+priv fn words(items: Vec<u32>) -> Uint32Array needs { Sys } fails { Error } {
+    if items.is_empty() { return Uint32Array {} }
+    let ptr = Sys.calloc(items.len(), 4)
+    if ptr == 0 { fail internal_error("out of memory allocating Lore counts") }
+    let _ = Sys.fill_u32(ptr, items, items.len() * 4)
+    Uint32Array { ptr, count: items.len() }
+}
+
+priv fn item_count(n: u64) -> u32 fails { Error } {
+    if n > 4294967295 { fail invalid_arguments("too many entries for Lore") }
+    n.to_u32()
+}

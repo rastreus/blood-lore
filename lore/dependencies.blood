@@ -1,0 +1,124 @@
+namespace lore
+
+/// A dependency target and its edge labels.
+@derive(Eq)
+pub struct FileDependency {
+    pub path: str
+    pub tags: Vec<str> = []
+}
+
+/// One result relative to a queried file. Direct dependencies have depth zero.
+@derive(Eq)
+pub struct DependencyEntry {
+    pub root: str
+    pub path: str
+    pub tags: Vec<str>
+    pub depth: u32
+}
+
+pub struct DependencyOptions {
+    pub revision: Option<RevisionSpecifier> = .None
+    pub recursive: bool = false
+    pub reverse: bool = false
+    pub tags: Vec<str> = []
+    pub depth_limit: u32 = 0
+}
+
+/// Stage edges from a generated asset to its inputs. Force skips cycle checking.
+pub fn Repository.add_file_dependencies(repo: Repository, path: str, dependencies: Vec<FileDependency>, force: bool = false) needs { Capi, Sys } fails { Error } {
+    edit_dependencies(repo, path, dependencies, true, force)?
+}
+
+pub fn Repository.remove_file_dependencies(repo: Repository, path: str, dependencies: Vec<FileDependency>) needs { Capi, Sys } fails { Error } {
+    edit_dependencies(repo, path, dependencies, false, false)?
+}
+
+priv fn edit_dependencies(repo: Repository, path: str, dependencies: Vec<FileDependency>, add: bool, force: bool) needs { Capi, Sys } fails { Error } {
+    if dependencies.is_empty() { return }
+    let targets: Vec<str> = []
+    let labels: Vec<str> = []
+    let counts: Vec<u32> = []
+    for dep in dependencies {
+        targets.push(dep.path.clone())
+        counts.push(item_count(dep.tags.len())?)
+        for tag in dep.tags { labels.push(tag.clone()) }
+    }
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let files = text_array_from_vec([path.clone()])?
+        defer text_array_release(move files)
+        let deps = text_array_from_vec(targets)?
+        defer text_array_release(move deps)
+        let tags = text_array_from_vec(labels)?
+        defer text_array_release(move tags)
+        let dep_counts = words([item_count(targets.len())?])?
+        defer Sys.free(dep_counts.ptr)
+        let tag_counts = words(counts)?
+        defer Sys.free(tag_counts.ptr)
+        let pump = Pump.open_or_fail()?
+        if add {
+            let args = FileDependencyAddArgs {
+                paths: text_array_as_texts(files)
+                dependencies: text_array_as_texts(deps)
+                tags: text_array_as_texts(tags)
+                dep_counts
+                tag_counts
+                force: if force { 1 } else { 0 }
+                ..FileDependencyAddArgs {}
+            }
+            Capi.file_dependency_add_async(g, args, move pump.callback())
+        } else {
+            let args = FileDependencyRemoveArgs {
+                paths: text_array_as_texts(files)
+                dependencies: text_array_as_texts(deps)
+                tags: text_array_as_texts(tags)
+                dep_counts
+                tag_counts
+            }
+            Capi.file_dependency_remove_async(g, args, move pump.callback())
+        }
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+priv fn dependency_event(mut entries: Vec<DependencyEntry>, mut root: str, ev: Event) {
+    match ev.tag {
+        LORE_EVENT_FILE_DEPENDENCY_LIST_FILE => root = event_text(ev, 0)
+        LORE_EVENT_FILE_DEPENDENCY_LIST_FILE_END => root = ""
+        LORE_EVENT_FILE_DEPENDENCY_LIST_ENTRY => {
+            if root.is_empty() || ev.texts.is_empty() || ev.data.len() < 36 { return }
+            entries.push(DependencyEntry {
+                root: root.clone()
+                path: event_text(ev, 0)
+                tags: ev.texts.slice(1, ev.texts.len())
+                depth: std.bytes.load_u32_le(ev.data, 32)
+            })
+        }
+        _ => ()
+    }
+}
+
+pub fn Repository.file_dependencies(repo: Repository, paths: Vec<str>, options: DependencyOptions = DependencyOptions {}) -> Vec<DependencyEntry> needs { Capi, Sys } fails { Error } {
+    let entries: Vec<DependencyEntry> = []
+    let root = ""
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let files = text_array_from_vec(paths)?
+        defer text_array_release(move files)
+        let tags = text_array_from_vec(options.tags)?
+        defer text_array_release(move tags)
+        let args = FileDependencyListArgs {
+            paths: text_array_as_texts(files)
+            revision: revision_text(options.revision)?
+            recursive: if options.recursive { 1 } else { 0 }
+            reverse: if options.reverse { 1 } else { 0 }
+            tags: text_array_as_texts(tags)
+            depth_limit: options.depth_limit
+            ..FileDependencyListArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.file_dependency_list_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev => dependency_event(mut entries, mut root, ev) }?
+    }
+    entries
+}

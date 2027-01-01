@@ -1,0 +1,233 @@
+/// Immutable file and revision metadata, and mutable server metadata.
+namespace lore
+
+priv fn read_metadata(move pump: Pump) -> Map<str, MetadataValue> needs { Sys } fails { Error } {
+    let values = Map.new<str, MetadataValue>()
+    Pump.each(move pump) { ev =>
+        if decode_metadata(ev) is .Some((key, value)) {
+            values.insert(move key, move value)
+        }
+    }?
+    values
+}
+
+/// Omit the revision for Lore's working view. Supply a key to select one entry.
+pub fn Repository.revision_metadata(repo: Repository, revision: Option<RevisionSpecifier> = .None, key: Option<str> = .None) -> Map<str, MetadataValue> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let rev = revision_text(revision)?
+        if key is .Some(k) {
+            let args = RevisionMetadataGetArgs { revision: rev, key: to_text(k)? }
+            let pump = Pump.open_or_fail()?
+            Capi.revision_metadata_get_async(g, args, move pump.callback())
+            read_metadata(move pump)?
+        } else {
+            let args = RevisionMetadataListArgs { revision: rev }
+            let pump = Pump.open_or_fail()?
+            Capi.revision_metadata_list_async(g, args, move pump.callback())
+            read_metadata(move pump)?
+        }
+    }
+}
+
+pub fn Repository.file_metadata(repo: Repository, path: str, key: str, revision: Option<RevisionSpecifier> = .None) -> Option<MetadataValue> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = FileMetadataGetArgs { path: to_text(path)?, key: to_text(key)?, revision: revision_text(revision)? }
+        let pump = Pump.open_or_fail()?
+        Capi.file_metadata_get_async(g, args, move pump.callback())
+        read_metadata(move pump)?.lookup(key)
+    }
+}
+
+pub fn Repository.file_metadata_list(repo: Repository, path: str, revision: Option<RevisionSpecifier> = .None) -> Map<str, MetadataValue> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = FileMetadataListArgs { path: to_text(path)?, revision: revision_text(revision)? }
+        let pump = Pump.open_or_fail()?
+        Capi.file_metadata_list_async(g, args, move pump.callback())
+        read_metadata(move pump)?
+    }
+}
+
+pub fn Repository.branch_metadata(repo: Repository, branch: Option<str> = .None, key: Option<str> = .None) -> Map<str, MetadataValue> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchMetadataGetArgs { branch: to_optional_text(branch)?, key: to_optional_text(key)? }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_metadata_get_async(g, args, move pump.callback())
+        read_metadata(move pump)?
+    }
+}
+
+pub fn Repository.repository_metadata(repo: Repository, key: Option<str> = .None) -> Map<str, MetadataValue> needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RepositoryMetadataGetArgs { key: to_optional_text(key)? }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_metadata_get_async(g, args, move pump.callback())
+        read_metadata(move pump)?
+    }
+}
+
+priv fn metadata_text(key: str, value: MetadataValue) -> (u32, str) fails { Error } {
+    match value {
+        .String(s) => (LORE_METADATA_TYPE_STRING, s.clone())
+        .Number(n) => (LORE_METADATA_TYPE_NUMERIC, "$n")
+        .Bool(b) => (LORE_METADATA_TYPE_BOOLEAN, if b { "true" } else { "false" })
+        .Hash(h) => (LORE_METADATA_TYPE_HASH, hex_bytes(h))
+        .Context(c) => (LORE_METADATA_TYPE_CONTEXT, hex_bytes(c))
+        // Lore interprets binary text as a filesystem path.
+        _ => fail Error.from_code(LORE_ERROR_CODE_NOT_SUPPORTED, "cannot set binary or address metadata for $key")
+    }
+}
+
+priv enum MetadataTarget {
+    Revision,
+    Files(Vec<str>),
+    Branch(Option<str>),
+    Repository,
+}
+
+priv fn set_metadata(repo: Repository, target: MetadataTarget, values: Map<str, MetadataValue>) needs { Capi, Sys } fails { Error } {
+    if values.is_empty() { return }
+    let copies = match target {
+        .Files(paths) => paths.len()
+        _ => 1
+    }
+    if copies == 0 { return }
+    let keys: Vec<str> = []
+    let texts: Vec<str> = []
+    let types: Vec<u32> = []
+    for k in values.keys_view() { keys.push(k.clone()) }
+    keys.sort()
+    for k in keys {
+        let .Some(v) = values.get_view(k) else { fail internal_error("missing metadata key") }
+        let (format, text) = metadata_text(k, v)?
+        types.push(format)
+        texts.push(move text)
+    }
+    // File setters consume a flat run of entries per path, even for identical records.
+    for _ in 1..copies {
+        for i in 0..values.len() {
+            let key = keys[i].clone()
+            let text = texts[i].clone()
+            let format = types[i]
+            keys.push(move key)
+            texts.push(move text)
+            types.push(format)
+        }
+    }
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let names = text_array_from_vec(keys)?
+        defer text_array_release(move names)
+        let data = text_array_from_vec(texts)?
+        defer text_array_release(move data)
+        let raw = words(types)?
+        defer Sys.free(raw.ptr)
+        let formats = MetadataTypeArray { ptr: raw.ptr, count: raw.count }
+        let fields = text_array_as_texts(names)
+        let payload = text_array_as_texts(data)
+        match target {
+            .Files(paths) => {
+                let files = text_array_from_vec(paths)?
+                defer text_array_release(move files)
+                let counts = words(Vec.filled(copies, item_count(values.len())?))?
+                defer Sys.free(counts.ptr)
+                let args = FileMetadataSetArgs {
+                    paths: text_array_as_texts(files)
+                    keys: fields
+                    values: payload
+                    formats
+                    entries: counts
+                }
+                let pump = Pump.open_or_fail()?
+                Capi.file_metadata_set_async(g, args, move pump.callback())
+                Pump.each(move pump) { _ => () }?
+            }
+            .Revision => {
+                let args = RevisionMetadataSetArgs { keys: fields, values: payload, formats }
+                let pump = Pump.open_or_fail()?
+                Capi.revision_metadata_set_async(g, args, move pump.callback())
+                Pump.each(move pump) { _ => () }?
+            }
+            .Branch(branch) => {
+                let args = BranchMetadataSetArgs { branch: to_optional_text(branch)?, keys: fields, values: payload, formats }
+                let pump = Pump.open_or_fail()?
+                Capi.branch_metadata_set_async(g, args, move pump.callback())
+                Pump.each(move pump) { _ => () }?
+            }
+            .Repository => {
+                let args = RepositoryMetadataSetArgs { keys: fields, values: payload, formats }
+                let pump = Pump.open_or_fail()?
+                Capi.repository_metadata_set_async(g, args, move pump.callback())
+                Pump.each(move pump) { _ => () }?
+            }
+        }
+    }
+}
+
+/// Stage values for the next commit only.
+pub fn Repository.set_revision_metadata(repo: Repository, values: Map<str, MetadataValue>) needs { Capi, Sys } fails { Error } {
+    set_metadata(repo, .Revision, values)?
+}
+
+pub fn Repository.set_file_metadata(repo: Repository, paths: Vec<str>, values: Map<str, MetadataValue>) needs { Capi, Sys } fails { Error } {
+    set_metadata(repo, .Files(paths.clone()), values)?
+}
+
+pub fn Repository.set_branch_metadata(repo: Repository, values: Map<str, MetadataValue>, branch: Option<str> = .None) needs { Capi, Sys } fails { Error } {
+    set_metadata(repo, .Branch(branch.clone()), values)?
+}
+
+pub fn Repository.set_repository_metadata(repo: Repository, values: Map<str, MetadataValue>) needs { Capi, Sys } fails { Error } {
+    set_metadata(repo, .Repository, values)?
+}
+
+pub fn Repository.clear_revision_metadata(repo: Repository) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let pump = Pump.open_or_fail()?
+        Capi.revision_metadata_clear_async(g, RevisionMetadataClearArgs {}, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+pub fn Repository.clear_file_metadata(repo: Repository, path: str) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = FileMetadataClearArgs { path: to_text(path)? }
+        let pump = Pump.open_or_fail()?
+        Capi.file_metadata_clear_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+/// Omit keys to clear all user keys. An explicit empty selection does nothing.
+pub fn Repository.clear_branch_metadata(repo: Repository, keys: Option<Vec<str>> = .None, branch: Option<str> = .None) needs { Capi, Sys } fails { Error } {
+    if keys is .Some(selected) { if selected.is_empty() { return } }
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let names = text_array_from_vec(keys ?? [])?
+        defer text_array_release(move names)
+        let args = BranchMetadataClearArgs { branch: to_optional_text(branch)?, keys: text_array_as_texts(names) }
+        let pump = Pump.open_or_fail()?
+        Capi.branch_metadata_clear_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+/// Omit keys to clear all user keys. An explicit empty selection does nothing.
+pub fn Repository.clear_repository_metadata(repo: Repository, keys: Option<Vec<str>> = .None) needs { Capi, Sys } fails { Error } {
+    if keys is .Some(selected) { if selected.is_empty() { return } }
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let names = text_array_from_vec(keys ?? [])?
+        defer text_array_release(move names)
+        let args = RepositoryMetadataClearArgs { keys: text_array_as_texts(names) }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_metadata_clear_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
