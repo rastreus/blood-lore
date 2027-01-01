@@ -17,7 +17,7 @@ Lore is the open source version control system from Epic Games, built for projec
 | Lore, repackaged for Blood | 0.16.0 | `lore/package.blood`, by SHA-256 |
 | Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
 
-Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata, tagged file dependencies, revision trees, direct content store access, file locks, notifications, logins, links, layers, shared stores, service controls and maintenance.
+Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata, tagged file dependencies, revision trees, direct content store access, **in-memory batch commits**, **typed provenance helpers**, file locks, notifications, logins, links, layers, shared stores, service controls and maintenance.
 
 For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
 
@@ -28,7 +28,7 @@ You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools a
 Add the package, pinned to this commit or a later one:
 
 ```sh
-blood pkg add github:rastreus/blood-lore@798dfdda6d355f708667c3ab0199fe072babc820 --path lore --allow-ffi --allow-callback blood_lore_event
+blood pkg add github:rastreus/blood-lore@b609e28fd934ed88e75c8a658c3c8e6e4f9a7caa --path lore --allow-ffi --allow-callback blood_lore_event
 ```
 
 `--allow-ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. Add `caps: [.Fs, .Stdio]` to `package.blood` for this `main.blood`:
@@ -165,9 +165,34 @@ if move rev_opt is .Some(rev) {
 
 Both `ContentStore` and `Tree` are `linear` handles: close them on every path. `put` and `get_into` pass stationary buffers straight to Lore with zero payload copies, `get` / `read_file` allocate once using `get_into`, and `get_chunks` / `read_file_chunks` stream leaf fragments. `Tree.set_metadata` accepts all 7 `MetadataValue` variants including raw `.Binary` and `.Address`. See [Slice 5](docs/PHASE1.md#slice-5-revision-trees-and-direct-content-access) for copy accounting and verified clone/remote behavior.
 
+### Commit generated assets from memory with provenance
+
+```blood
+let prov = lore.Provenance {
+    output: "renders/frame.ppm"
+    generator: "my-renderer"
+    project: .Some("scenes/orbit.scene")
+    seed: .Some(4242)
+    settings: .Some("width=256,height=256,samples=16")
+    inputs: [lore.ProvenanceInput.of("scenes/orbit.scene", ["scene"])]
+}
+let batch = repo.commit_batch(
+    "Render frame from memory",
+    [
+        lore.BatchFile.text("scenes/orbit.scene", "seed = 4242\n"),
+        lore.BatchFile.of("renders/frame.ppm", [80, 54, 10]),
+    ],
+    lore.BatchOptions { provenance: .Some(prov) },
+)?
+let spec = lore.RevisionSpecifier.id(batch.revision.id)
+assert repo.revision_provenance(.Some(spec))? == batch.provenance
+```
+
+`commit_batch` writes every buffer straight into Lore's content store in one revision without touching the working tree, auto-fills `output_hash`, `output_address`, and input addresses, and returns the exact addresses from `ContentStore.put`. Pass `sync_checkout: true` before pushing. For staged working-copy files with per-file metadata and native Lore dependency edges, call `repo.stage_provenance(prov)` and read back with `repo.file_provenance(path, spec)`. See the [provenance section of the skill](skill/SKILL.md#provenance-commits-for-generated-assets-phase-2--start-here) and [Phase 2 notes](docs/PHASE1.md#phase-2-in-memory-batch-commits-typed-provenance-and-demos).
+
 ### Record how an asset was made
 
-The [worked render example](skill/SKILL.md#provenance-commits-for-generated-assets) stages a frame, writes a typed record with `set_file_metadata` and `set_revision_metadata`, and calls `add_file_dependencies` to link the frame to its scene. The next commit consumes the revision record. Pass a revision ID when reading back an older render.
+The [worked provenance examples](skill/SKILL.md#provenance-commits-for-generated-assets-phase-2--start-here) cover both in-memory batch commits (`commit_batch` + `revision_provenance`) and staged commits (`stage_provenance` + `file_provenance` + `add_file_dependencies`). Underneath, `set_file_metadata`, `set_revision_metadata`, and `add_file_dependencies` remain available directly.
 
 Use `file_dependencies` with `reverse: true` to find the assets affected by a changed input. Direct edges carry tags. Branch and repository labels live on the server, so offline edits to those labels fail with `NoRemote` (111). See [Slice 4](docs/PHASE1.md#slice-4-metadata-and-dependencies) for the full API and verified behavior.
 
@@ -198,11 +223,13 @@ You also need Python 3.9 or later. You don't need Rust, a Lore server or the `lo
 export PATH="$HOME/.blood/bin:$PATH"
 sh fetch-lore.sh                               # once, and again when the Lore pin moves
 python3 tools/generate.py --check              # omit --check to regenerate declarations and tests
-blood check lore spike quickstart integration
-blood lint lore spike quickstart integration
-blood test lore --engine vm                    # struct layouts, errors, IDs, and event decoders
+blood check lore spike quickstart bloodshot blood_sound integration
+blood lint lore spike quickstart bloodshot blood_sound integration
+blood test lore --engine vm                    # struct layouts, errors, IDs, decoders, provenance, batch
 sh spike.sh                                    # Phase 0 spike
 sh examples/quickstart.sh                      # core API walkthrough
+sh examples/bloodshot.sh                       # minimal bloodshot-shaped demo (synthesized PPM)
+sh examples/blood-sound.sh                     # minimal blood-sound-shaped demo (synthesized WAV)
 sh test-native.sh                              # real-library integration suite
 ```
 
@@ -214,6 +241,8 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
 | --- | --- |
 | `lore/` | The package. `capi.blood` and `capi_tests.blood` are generated. |
 | `examples/quickstart/` | The core API from create to shutdown. |
+| `examples/bloodshot/` | Minimal demo in the shape of `bloodshot` (synthesizes a deterministic 256×256 PPM frame, not the real renderer). |
+| `examples/blood-sound/` | Minimal demo in the shape of `blood-sound` (synthesizes a deterministic 16 s WAV and measures `.lore` growth, not the real app). |
 | `tests/integration/` | Tests against the real library and server. |
 | `spike/` | The first proof that Blood could call Lore, [written up here](docs/SPIKE.md). |
 | `tools/` | The declaration generator and archive repackager. |
@@ -221,9 +250,7 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
 
 ## Plan
 
-**Phase 1 is complete.** All 356 C functions have generated declarations. The typed bindings use 139 of 172 operation families, some with a subset of options. See the [coverage inventory](docs/PHASE1.md#phase-1-coverage) for the remaining 33 and the limits of testing.
-
-**Phase 2** will build in-memory commits and provenance helpers on top of the tree and storage APIs, with demos for bloodshot and blood-sound.
+**Phase 1 and Phase 2 are complete.** All 356 C functions have generated declarations, and the typed bindings use 139 of 172 operation families (see the [coverage inventory](docs/PHASE1.md#phase-1-coverage) for the remaining 33). Phase 2 adds in-memory batch commits (`lore/batch.blood`), versioned typed provenance helpers (`lore/provenance.blood`), and two minimal runnable demos (`examples/bloodshot/` and `examples/blood-sound/`). See [Phase 2 notes](docs/PHASE1.md#phase-2-in-memory-batch-commits-typed-provenance-and-demos) for verified Lore 0.16.0 findings and measured WAV storage numbers.
 
 ## Thanks
 

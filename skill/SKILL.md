@@ -1,6 +1,6 @@
 ---
 name: blood-lore
-description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, walk revision trees or read/write content directly via ContentStore without a checkout, lock files, watch a repository for pushes and locks, log in to a Lore server, mount repositories, share stores, inspect service status, verify local state, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to commit generated assets directly from memory with commit_batch, record and round-trip typed Provenance records and tagged file dependencies, create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, walk revision trees or read/write content directly via ContentStore without a checkout, lock files, watch a repository for pushes and locks, log in to a Lore server, mount repositories, share stores, inspect service status, verify local state, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
 ---
 
 # Using `blood-lore`
@@ -17,7 +17,7 @@ Not affiliated with or endorsed by Epic Games.
 
 ## Add the dependency
 
-`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later. For revision trees and direct content store access use `e914f4f4f4aff922ba81db421bc18d3cf2d99d5a` or later. For locks, notifications, and logins use `a837615f2246abca7d43c20d7bc7c053103ee669` or later. For Slice 7 use `798dfdda6d355f708667c3ab0199fe072babc820` or later.
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`b609e28fd934ed88e75c8a658c3c8e6e4f9a7caa` or later for Phase 2 in-memory batch commits and typed provenance helpers; `798dfdda6d355f708667c3ab0199fe072babc820` for all of Phase 1). Earlier slice milestones: Slice 1 `368bd7a023917d623a754e67dae7c08613e1563c`, Slice 2 `467fafb0527f2e43e0ec4e0526c405956d5d373d`, Slice 4 `e8e92307fb076b3ef7ecde4046c1373739bc47eb`, Slice 5 `e914f4f4f4aff922ba81db421bc18d3cf2d99d5a`, Slice 6 `a837615f2246abca7d43c20d7bc7c053103ee669`.
 
 ```sh
 blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
@@ -180,28 +180,76 @@ for file in changes {
 - `history_between(base, tip)` returns newest first, excluding base. It fails with `InvalidArguments` if base lies outside the first-parent chain. Page until `next` is `.None`. Choose either `branch` or `from_revision` for history, and use `since_ms` for a time cutoff. Search by `.Number(n)` or metadata returns the newest match or `.None`.
 - Use `repo.diff(base, tip)` for asset manifests. Compare `old_address` and `new_address` or call `file.modified()` for an in-place edit (Lore action `.Keep`). Check `change.previous_path` for moves and copies. For text, pass `lore.DiffOptions { paths: ["scene.json"], patches: true, context_lines: 3 }` as the third argument. A patch is optional and can contain a binary marker. Keep patches off for large media.
 
-### Provenance commits for generated assets
+### Provenance commits for generated assets (Phase 2 — start here)
 
-Stage the generated file, attach the record to both the file and the next revision, then connect it to its source. Here `scene` is a tracked repository-relative path. Pass the actual render settings as a string, for example a JSON object. Start with a clean staging area so the commit contains exactly the intended files.
+Generated assets should commit themselves, with provenance, from inside the program that produced them. `blood-lore` offers two distinct workflows sharing the same versioned `lore.Provenance` record (`PROVENANCE_SCHEMA_VERSION == 1`):
+
+1. **In-memory batch commits (`repo.commit_batch`)** — commit many byte buffers directly from memory in one revision without touching a working tree. Auto-fills `output_hash`, `output_address`, and input `ContentAddress` values from the store/tree. Stores provenance as typed **revision** metadata (native `.Address` plus optional `.Binary` / `.Address` in `extra`).
+2. **Staged file provenance (`repo.stage_provenance`)** — on a staged working tree, writes typed **per-file** metadata (encoding addresses as `.Hash` + `.Context` pairs so Lore's text setters accept them), registers native Lore `FileDependency` edges, and attaches the same record to the next revision.
 
 ```blood
-fn commit_render(repo: lore.Repository, rel_path: str, bytes: Vec<u8>, scene: str, seed: u64, settings: str) -> lore.Revision needs {
+fn commit_generated_batch(repo: lore.Repository, scene: str, frame: Vec<u8>, seed: u64, settings: str) -> lore.BatchCommitResult needs {
+    lore.Capi, lore.Sys
+} fails { lore.Error } {
+    let prov = lore.Provenance {
+        output: "renders/frame_0001.ppm"
+        generator: "my-renderer"
+        generator_version: .Some("0.1.0")
+        project: .Some("scenes/orbit.scene")
+        seed: .Some(seed)
+        settings: .Some(settings.clone())
+        inputs: [lore.ProvenanceInput.of("scenes/orbit.scene", ["scene"])]
+    }
+    let batch = repo.commit_batch(
+        "Render frame_0001",
+        [
+            lore.BatchFile.text("scenes/orbit.scene", scene),
+            lore.BatchFile.of("renders/frame_0001.ppm", frame),
+        ],
+        lore.BatchOptions {
+            base: .Current
+            provenance: .Some(prov)
+        },
+    )?
+    // Read back without a checkout:
+    let spec = lore.RevisionSpecifier.id(batch.revision.id)
+    let back = repo.revision_provenance(.Some(spec))?
+    assert back == batch.provenance
+    batch
+}
+```
+
+```blood
+fn commit_render_staged(repo: lore.Repository, rel_path: str, bytes: Vec<u8>, scene: str, seed: u64, settings: str) -> lore.Revision needs {
     std.sys.Fs, lore.Capi, lore.Sys
 } fails { lore.Error, std.sys.IoError } {
     std.sys.Fs.write("${repo.path}/$rel_path", bytes)?
     let _ = repo.stage([rel_path.clone()])?
-    let record = Map.new<str, lore.MetadataValue>()
-    record.insert("scene", .String(scene.clone()))
-    record.insert("seed", .Number(seed))
-    record.insert("settings", .String(settings.clone()))
-    repo.set_file_metadata([rel_path.clone()], record)?
-    repo.add_file_dependencies(rel_path, [.{ path: scene.clone(), tags: ["scene"] }])?
-    repo.set_revision_metadata(record)?
-    repo.commit("Render $rel_path")?
+    let prov = lore.Provenance {
+        output: rel_path.clone()
+        generator: "my-renderer"
+        project: .Some(scene.clone())
+        seed: .Some(seed)
+        settings: .Some(settings.clone())
+        inputs: [lore.ProvenanceInput.of(scene, ["scene"])]
+    }
+    repo.stage_provenance(prov.clone())?
+    let rev = repo.commit("Render $rel_path")?
+    let spec = lore.RevisionSpecifier.id(rev.id)
+    assert repo.file_provenance(rel_path, .Some(spec))? == .Some(prov)
+    rev
 }
 ```
 
-For a blood-sound export use `project` and `mix` strings and tag the source edges `project` and `stem`. For a BloodKit capture or game asset, include the shader and textures as separate dependencies. Each call can fail with `lore.Error`. Inspect staged state before retrying a partially completed export.
+- **Keep staging and direct tree commits distinct.** Lore 0.16.0's `lore_revision_tree_*` API has no per-node metadata setter and no tree-level `file_dependency_add`. Calling `add_file_dependencies` directly after an unsynced `commit_batch` fails with `FileNotFound` (82). Sync the checkout first or use `stage_provenance`.
+- **Native `.Address` metadata on `push`.** Lore 0.16.0 treats any native `.Address` in revision metadata as a live fragment payload reference during `push` and fails with `AddressNotFound` (80) if absent from the store. Use real addresses returned by `commit_batch` / `store.put` (auto-filled by `commit_batch` when left `.None`).
+- **Branch point rule.** Setting `BatchOptions.branch` on a base revision requires that revision to be the branch's tip or exact branch point; otherwise Lore fails with `InvalidArguments` (3).
+- **Consecutive in-memory commits.** `BatchBase.Current` reads the target branch's live tip (not the working-copy revision), so repeated `commit_batch` calls chain cleanly without `sync_checkout: true`. Pass `sync_checkout: true` before `repo.push()` so the push sends the new revision.
+- **0-byte files.** `ContentStore.put([], ...)` succeeds in Lore 0.16.0 and returns the all-zero address; `read_file` returns `[]`.
+- **Missing provenance.** Both `file_provenance` and `revision_provenance` return `.None` when `"provenance.schema"` is absent.
+- **For `blood-sound`-style audio**, set `project` and `inputs` with `["project"]` / `["previous-take"]` tags and record `source_revision` on subsequent takes (see `examples/blood-sound/main.blood`).
+
+For low-level metadata and dependency graph calls directly:
 
 | Task | Calls and defaults |
 | --- | --- |
@@ -210,7 +258,7 @@ For a blood-sound export use `project` and `mix` strings and tag the source edge
 | Follow edges | `repo.file_dependencies([path.clone()], .{ recursive: true })?` returns entries with `root`, `path`, `depth` and `tags`. Direct depth is zero. Query direct edges for labels. Options also include `reverse`, `tags`, `depth_limit` and `revision`. Pass the same target shape to `remove_file_dependencies` as to `add_file_dependencies`. |
 | Manage server labels | `branch_metadata()` and `repository_metadata()` read maps. Use `set_branch_metadata(record)` or `set_repository_metadata(record)` online. `clear_branch_metadata(.Some(["mix"]))` and `clear_repository_metadata(.Some(["mix"]))` remove selected keys. Omitting keys clears all user keys. Branch methods accept an optional branch (current by default). Offline writes fail with `.NoRemote` (111). |
 
-Write `.String`, `.Number` (u64), `.Bool`, `.Hash` (32 bytes) or `.Context` (16 bytes). Reads also support `.Binary` and `.Address`. The text setters reject both with `.NotSupported` (9). Lore would interpret a binary input as a file path.
+Write `.String`, `.Number` (u64), `.Bool`, `.Hash` (32 bytes) or `.Context` (16 bytes). Reads also support `.Binary` and `.Address`. The text setters reject both with `.NotSupported` (9). Lore would interpret a binary input as a file path. `Provenance.to_file_metadata` encodes `output_address` and `input.address` as `.Hash` + `.Context` pairs automatically, and rejects `.Binary`/`.Address` in `extra` with `.NotSupported` (9).
 
 ### Branches and merges (Slice 3b)
 
@@ -450,7 +498,7 @@ std.sys.Stdio.eprintln("Shared store at ${shared.path}")
 - `state_dump()` describes the tree. `verify_state()` returns whether Lore healed staged state. Missing bytes can remain missing even with `verify_state(.None, true)`. Close handles before `flush()`, `collect_garbage()` and `release_stores()`. GC can leave unreferenced content intact.
 - Query `lore.service_status()` before coordinating service ownership. `start_service()` requires a separately configured executable. Only refusal and stopping an absent service were tested. Never start one from a test. Automatic service and shared-store settings persist beyond the call.
 
-Phase 1 is complete. See [coverage and limitations](../docs/PHASE1.md#phase-1-coverage). Phase 2 will add higher-level in-memory commits and provenance helpers with bloodshot and blood-sound demos.
+Phase 1 and Phase 2 are complete. See [coverage and limitations](../docs/PHASE1.md#phase-1-coverage) and [Phase 2 notes](../docs/PHASE1.md#phase-2-in-memory-batch-commits-typed-provenance-and-demos).
 
 ## Performance guidance
 

@@ -1,8 +1,8 @@
 # blood-lore
 
-> Blood 0.0.30 bindings for Lore 0.16.0, Epic Games' open source version control system for code and large binary assets. They call Lore's C library directly, including revision trees, direct content store access, file locks, notifications, logins, repository links and layers, shared stores, service controls and maintenance. Not affiliated with or endorsed by Epic Games.
+> Blood 0.0.30 bindings for Lore 0.16.0, Epic Games' open source version control system for code and large binary assets. They call Lore's C library directly, including revision trees, direct content store access, in-memory batch commits, typed provenance helpers, file locks, notifications, logins, repository links and layers, shared stores, service controls and maintenance. Not affiliated with or endorsed by Epic Games.
 
-Phase 1 is complete. Generated declarations cover 356 functions. Typed wrappers use 139 of 172 operation families. Service tests cover absent-service behavior only. Phase 2 will add in-memory commit and provenance helpers and demos.
+Phase 1 and Phase 2 are complete. Generated declarations cover 356 functions. Typed wrappers use 139 of 172 operation families, plus Phase 2 `commit_batch` and `Provenance` helpers with `bloodshot`- and `blood-sound`-shaped demos. Service tests cover absent-service behavior only.
 
 Runs on Apple silicon Macs with macOS 15 or later and Xcode Command Line Tools.
 

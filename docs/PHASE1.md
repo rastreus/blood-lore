@@ -449,3 +449,54 @@ A scratch consumer locked `798dfdda6d355f708667c3ab0199fe072babc820` from a loca
 Build a helper over `ContentStore.put` and `Tree` for a batch of named byte buffers, with explicit base revision, branch and partition. Return the committed revision and original stored addresses, keep buffers stationary and close both linear handles on every exit. Test empty, repeated and multi-megabyte inputs, failed writes and advancing the checkout before push. Keep staging and direct tree writes distinct.
 
 Define a versioned provenance record for source revision, input addresses, tool version, settings, seed and output hash. Round-trip it through typed metadata and tagged dependencies where supported. Verify how direct tree writes represent dependencies before promising parity with staging. Demonstrate a bloodshot frame and a blood-sound stem, then read each back by revision in a fresh consumer and compare bytes and provenance. Keep the helpers usable from BloodKit without a UI dependency.
+
+## Phase 2: in-memory batch commits, typed provenance, and demos
+
+Phase 2 builds the generated-asset workflow directly on top of Slice 4 (`lore/metadata.blood`, `lore/dependencies.blood`) and Slice 5 (`lore/storage.blood`, `lore/tree.blood`), with no C shims, no `std.Unsafe`, and no UI dependency (usable directly from BloodKit, `bloodshot`, and `blood-sound`).
+
+### Public API surface
+
+| Module | Types & functions |
+| --- | --- |
+| Typed provenance (`lore/provenance.blood`) | `PROVENANCE_SCHEMA_VERSION` (`1`), `ProvenanceInput` (`of`, `to_dependency`), `Provenance` (`output`, `generator`, `generator_version`, `project`, `seed`, `settings`, `source_revision`, `output_hash`, `output_address`, `inputs`, `extra`), `Provenance.WriteOptions` (`attach_to_revision`, `force_dependencies`). |
+| | Pure helpers: `Provenance.validate`, `Provenance.to_file_metadata`, `Provenance.to_tree_metadata`, `Provenance.to_dependencies`, `Provenance.from_metadata`, `Provenance.from_revision`. |
+| | Repository helpers: `Repository.stage_provenance`, `Repository.file_provenance`, `Repository.revision_provenance`. |
+| In-memory batch commits (`lore/batch.blood`) | `BatchFile` (`of`, `text`), `BatchBase` (`Current`, `Empty`, `Revision`), `BatchOptions` (`base`, `branch`, `partition`, `metadata`, `provenance`, `put_options`, `store_options`, `remote_write`, `second_parent`, `sync_checkout`, `deletes`), `BatchFileResult` (exact `put` `address`, `node_id`, storage flags), `BatchCommitResult` (`file`). |
+| | Pure validation: `normalize_batch_path` (rejects empty, leading/trailing `/`, `\\`, NUL, empty/`.`/`..` segments). |
+| | Commit entry point: `Repository.commit_batch(message, files, options)` — writes every buffer straight through `ContentStore.put` (stationary pointers, zero intermediate payload copies), builds directories/adds/modifies/deletes in batched `Tree` calls, auto-fills missing `output_hash`, `output_address`, and input `ContentAddress` values, closes both linear handles on every exit path, and optionally syncs the checkout when `sync_checkout: true`. |
+
+### Why staged provenance and in-memory batch commits stay distinct
+
+Inspecting `lore/vendor/include/lore.h` confirms that Lore 0.16.0's `lore_revision_tree_*` API carries **revision-level metadata only** (`lore_revision_tree_metadata_set`), with no per-node metadata setter and no tree-level `file_dependency_add`. Meanwhile Slice 4's `lore_file_metadata_*` and `lore_file_dependency_*` operate on **staged working-copy files** and reject `.Binary` and `.Address` with `NotSupported` (9).
+
+Both paths therefore share the exact same `"provenance.*"` schema (`PROVENANCE_SCHEMA_VERSION = 1`):
+
+- `to_tree_metadata` (used by `commit_batch`) stores `output_address` and `input.$i.address` as native `.Address` values and allows `.Binary` and `.Address` inside `extra`.
+- `to_file_metadata` (used by `stage_provenance`) encodes `output_address` and `input.$i.address` as `.Hash` + `.Context` pairs so Slice 4's text setters accept them without error, and rejects `.Binary`/`.Address` inside `extra` with `NotSupported` (9).
+- `from_metadata` decodes both representations transparently back into identical `Provenance` structs, ignoring non-`provenance.*` keys such as `"message"`, `"created-by"`, and `"dependencies"`.
+
+### Verified Lore 0.16.0 behaviors (Phase 2)
+
+Verified 2027-01-01 with Blood 0.0.30, Lore 0.16.0+3224, and loopback `loreserver` 0.16.0 (`tests/integration/phase2.blood`):
+
+- **0-byte `ContentStore.put`**: succeeded and returned the all-zero address `0000...0000-0000...0000` with `store_entries` reporting 1 entry. `read_file` returned `[]`.
+- **`add_file_dependencies` after an unsynced `commit_batch`**: failed with `code 82 (FileNotFound): file not found: renders/shot01/frame.bin`. Native Lore dependency edges require staged/synced working-copy files.
+- **Branch-point check on `Tree.commit`**: passing `BatchOptions.branch: .Some("lookdev")` with a base revision (`s1`) that did not match `lookdev`'s branch point (`s2`) failed with `code 3 (InvalidArguments): branch <id> branches from <s2>, not from <s1>` (`lore/src/revision_tree/commit.rs:282:24`). Using `base: .Revision(s2)` succeeded.
+- **Native `.Address` metadata on `push`**: Lore 0.16.0 treats any native `MetadataValue.Address` stored in revision metadata as a live fragment payload reference during `push`. Pushing a revision with synthetic address `5151...51-5252...52` in `provenance.extra.ref` failed with `code 80 (AddressNotFound)` (`lore-revision/src/branch/push.rs:3338:14`). Pushing revisions containing real stored addresses (auto-filled `output_address`, `tree.lookup` `input.address`, and rev 1's `frame1_res.address` in rev 2's `extra.ref`) succeeded and round-tripped identically across a fresh clone.
+- **Consecutive `commit_batch` without `sync_checkout`**: `BatchBase.Current` resolves the branch's live tip rather than the working-copy revision, so rev 2 chained cleanly onto rev 1 (`parents == [r1.id]`) with zero working-tree files created.
+- **Server round-trip**: both in-memory `commit_batch` provenance (including `.Binary` and real `.Address` in `extra`) and staged `stage_provenance` (including `output_address`, `source_revision`, `output_hash`, tagged `inputs` with addresses & revisions, and native forward/reverse Lore dependency edges) survived `push` and a fresh `Repository.clone_from` byte-for-byte.
+
+### Runnable demonstrations (`examples/`)
+
+Neither demo pretends to be the real `bloodshot` or `blood-sound` application; each is a minimal deterministic program in their shape:
+
+- **`examples/bloodshot/`** (`sh examples/bloodshot.sh`): synthesizes a 200-byte scene description (`scenes/orbit.scene`) and a 196,623-byte 256×256 RGB PPM frame (`renders/frame_0001.ppm`). Commits both in one revision purely from memory via `commit_batch` (0 files on disk), reads both back byte-for-byte and asserts exact `revision_provenance` equality; then performs a staged commit via `stage_provenance` and verifies exact `file_provenance`, `revision_provenance`, and forward/reverse native Lore dependency edges (`[scene]`).
+- **`examples/blood-sound/`** (`sh examples/blood-sound.sh`): synthesizes a 16-second 44.1 kHz 16-bit stereo PCM WAV (`audio/theme.wav`, **2,822,444 bytes**) with deterministic multi-harmonic tones and subtle dither, commits rev 1 from memory with `projects/theme.bsound`, flushes and measures `.lore`, then edits a 0.25-second slice in the middle (**44,100 bytes**, 1.5% of the WAV), commits rev 2 referencing rev 1's `source_revision` and WAV address, flushes and measures `.lore` again.
+  - `.lore` after rev 1: **2,833,991 bytes** (100.4% of one WAV)
+  - `.lore` after rev 2: **2,967,111 bytes**
+  - **Rev 2 growth: 133,120 bytes (4.7% of one WAV)**
+  - Both takes verified byte-for-byte with exact provenance, history (`2` revisions, `r2.parents == [r1.id]`), and diff (`audio/theme.wav` modified with new address).
+
+### Downstream consumer verification
+
+A scratch consumer locked `b609e28fd934ed88e75c8a658c3c8e6e4f9a7caa` from a local bare Git clone with a fresh `BLOOD_PKG_CACHE` (`build/proof777.sh`). All 19 Blood blocks in `skill/SKILL.md`, all 7 in `README.md`, `docs/index.html`'s `package.blood` and `main.blood`, `examples/quickstart/main.blood`, `examples/bloodshot/main.blood`, `examples/blood-sound/main.blood`, and the Slice 6/7 token-checking server example built and ran cleanly.
