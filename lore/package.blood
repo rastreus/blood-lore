@@ -8,8 +8,8 @@ Package {
     ffi: Ffi {
         symbols: [
             "lore_*", "blood_lore_event",
-            // Copying out of Lore's memory, argument arrays, and the pipe a call's events cross
-            "memcpy", "calloc", "free", "pipe", "read", "write", "close", "getcwd",
+            // Copying out of Lore's memory, argument arrays, buffer pointers, and the event pipe
+            "memcpy", "memchr", "calloc", "free", "pipe", "read", "write", "close", "getcwd",
         ]
         macos: Link {
             libs: ["lore"]

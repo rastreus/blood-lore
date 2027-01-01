@@ -1,0 +1,129 @@
+namespace lore
+
+test "Tree.StagedAction decodes and shows all variants" {
+    assert Tree.StagedAction.from_raw(LORE_NODE_STAGED_ACTION_NONE) == .Unchanged
+    assert Tree.StagedAction.from_raw(LORE_NODE_STAGED_ACTION_ADD) == .Add
+    assert Tree.StagedAction.from_raw(LORE_NODE_STAGED_ACTION_MODIFY) == .Modify
+    assert Tree.StagedAction.from_raw(LORE_NODE_STAGED_ACTION_DELETE) == .Delete
+    assert Tree.StagedAction.from_raw(LORE_NODE_STAGED_ACTION_MOVE) == .Move
+    assert Tree.StagedAction.from_raw(LORE_NODE_STAGED_ACTION_COPY) == .Copy
+    assert std.text.show(Tree.StagedAction.Add) == "add"
+    assert std.text.show(Tree.StagedAction.from_raw(42)) == "action 42"
+}
+
+test "normalize_tree_prefix strips slashes and dots" {
+    assert normalize_tree_prefix("") == ""
+    assert normalize_tree_prefix(".") == ""
+    assert normalize_tree_prefix("/") == ""
+    assert normalize_tree_prefix("/assets/textures/") == "assets/textures"
+    assert normalize_tree_prefix("media/big.bin") == "media/big.bin"
+}
+
+test "pack_metadata_value and decode_tree_metadata_get round trip all seven variants" {
+    let hash: [u8; 32] = [0; 32]
+    for i in 0..32 { hash[i] = (i + 10).to_u8() }
+    let ctx: [u8; 16] = [0; 16]
+    for i in 0..16 { ctx[i] = (i + 50).to_u8() }
+    let addr = ContentAddress { hash, context: ctx }
+
+    let packed_num = pack_metadata_value(.Number(123456789), Text {}, 0, 0)
+    assert packed_num.tag == LORE_METADATA_TYPE_NUMERIC
+    assert packed_num.payload[0] == 123456789
+
+    let packed_bool = pack_metadata_value(.Bool(true), Text {}, 0, 0)
+    assert packed_bool.tag == LORE_METADATA_TYPE_BOOLEAN
+    assert packed_bool.payload[0] == 1
+
+    let packed_bin = pack_metadata_value(.Binary([0, 1, 255]), Text {}, 0x1234, 3)
+    assert packed_bin.tag == LORE_METADATA_TYPE_BINARY
+    assert packed_bin.payload[0] == 0x1234 && packed_bin.payload[1] == 3
+
+    let packed_addr = pack_metadata_value(.Address(addr), Text {}, 0, 0)
+    assert packed_addr.tag == LORE_METADATA_TYPE_ADDRESS
+    let raw_payload = std.bytes.Bytes.new()
+    for i in 0..6 { raw_payload.push_u64_le(packed_addr.payload[i]) }
+    let .Some(decoded_addr) = decode_metadata_value(LORE_METADATA_TYPE_ADDRESS, raw_payload.view_of(), "", .None) else {
+        assert false
+        return
+    }
+    assert decoded_addr == .Address(addr)
+
+    // Verify decode_tree_metadata_get reads key at text[0], value tag at offset 24, payload at 32..80, code at 80.
+    let ev_data: Vec<u8> = Vec.filled(88, 0)
+    ev_data[0] = 7
+    let tag_bytes = std.bytes.Bytes.new()
+    tag_bytes.push_u32_le(LORE_METADATA_TYPE_BINARY)
+    for i in 0..4 { ev_data[24 + i] = tag_bytes.view_of()[i] }
+    let ev = Event {
+        tag: LORE_EVENT_REVISION_TREE_METADATA_GET_COMPLETE
+        data: ev_data
+        texts: ["blob"]
+        blobs: [[0, 1, 2, 128, 255]]
+        traces: []
+    }
+    let .Some((eid, key, code, val)) = decode_tree_metadata_get(ev) else { assert false; return }
+    assert eid == 7
+    assert key == "blob"
+    assert code == 0
+    assert val == .Some(.Binary([0, 1, 2, 128, 255]))
+
+    // String variant puts value text at index 1.
+    let sev_data: Vec<u8> = Vec.filled(88, 0)
+    let stag = std.bytes.Bytes.new()
+    stag.push_u32_le(LORE_METADATA_TYPE_STRING)
+    for i in 0..4 { sev_data[24 + i] = stag.view_of()[i] }
+    let sev = Event {
+        tag: LORE_EVENT_REVISION_TREE_METADATA_GET_COMPLETE
+        data: sev_data
+        texts: ["title", "hello"]
+        blobs: []
+        traces: []
+    }
+    let .Some((_, skey, scode, sval)) = decode_tree_metadata_get(sev) else { assert false; return }
+    assert skey == "title" && scode == 0 && sval == .Some(.String("hello"))
+}
+
+test "decode_tree_child, decode_tree_node_info, decode_tree_info, and decode_tree_commit_complete" {
+    let child_data: Vec<u8> = Vec.filled(112, 0)
+    child_data[8] = 5 // node_id
+    child_data[32] = 0 // parent_id
+    child_data[36] = LORE_NODE_TYPE_FILE.to_u8()
+    child_data[40] = LORE_NODE_STAGED_ACTION_ADD.to_u8()
+    child_data[44] = 0x01 // mode
+    child_data[48] = 99 // size
+    child_data[56] = 0xAB // address.hash[0]
+    child_data[88] = 0xCD // address.context[0]
+    let child_ev = Event { tag: LORE_EVENT_REVISION_TREE_CHILD, data: child_data, texts: ["mesh.bin"], blobs: [], traces: [] }
+    let .Some(child) = decode_tree_child(child_ev, .None, .None) else { assert false; return }
+    assert child.id.raw == 5
+    assert child.name == "mesh.bin"
+    assert child.kind == .Some(.File)
+    assert child.staged_action == .Add
+    assert child.mode == 1
+    assert child.size == 99
+    assert child.address is .Some(a) && a.hash[0] == 0xAB && a.context[0] == 0xCD
+
+    let info_data: Vec<u8> = Vec.filled(152, 0)
+    info_data[8] = 1
+    info_data[24] = 2
+    info_data[56] = 3
+    let ts_b = std.bytes.Bytes.new()
+    ts_b.push_u64_le(1700000000000)
+    for i in 0..8 { info_data[120 + i] = ts_b.view_of()[i] }
+    info_data[144] = 4
+    let info_ev = Event { tag: LORE_EVENT_REVISION_TREE_INFO, data: info_data, texts: ["artist@studio.invalid"], blobs: [], traces: [] }
+    let .Some(info) = decode_tree_info(info_ev) else { assert false; return }
+    assert info.repository_id is .Some(_)
+    assert info.revision is .Some(_)
+    assert info.parents.len() == 1
+    assert info.created_ms == .Some(1700000000000)
+    assert info.creator == .Some("artist@studio.invalid")
+    assert info.metadata_count == 4
+
+    let commit_data: Vec<u8> = Vec.filled(80, 0)
+    commit_data[8] = 9
+    commit_data[40] = 9
+    let commit_ev = Event { tag: LORE_EVENT_REVISION_TREE_COMMIT_COMPLETE, data: commit_data, texts: [], blobs: [], traces: [] }
+    let .Some((rev, tip, code)) = decode_tree_commit_complete(commit_ev) else { assert false; return }
+    assert code == 0 && rev is .Some(r) && tip == .Some(r)
+}

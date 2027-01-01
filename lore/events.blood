@@ -11,8 +11,32 @@ priv const TRACE_BYTES: u64 = 40
 /// The C library, for copying event payloads, argument arrays, pipes, and working directory lookup.
 pub shareable extern service Sys {
     fn peek(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn byte_ptr(@ptr bytes: [u8], needle: i32, len: u64) -> u64 = "memchr"
     fn fill(to: u64, @ptr from: [Text], bytes: u64) -> u64 = "memcpy"
     fn fill_u32(to: u64, @ptr from: [u32], bytes: u64) -> u64 = "memcpy"
+    fn fill_put_items(to: u64, @ptr from: [StoragePutItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_put_file_items(to: u64, @ptr from: [StoragePutFileItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_get_items(to: u64, @ptr from: [StorageGetItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_get_file_items(to: u64, @ptr from: [StorageGetFileItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_get_metadata_items(to: u64, @ptr from: [StorageGetMetadataItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_copy_items(to: u64, @ptr from: [StorageCopyItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_obliterate_items(to: u64, @ptr from: [StorageObliterateItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_upload_items(to: u64, @ptr from: [StorageUploadItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_put_resolved_items(to: u64, @ptr from: [StoragePutResolvedItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_put_file_resolved_items(to: u64, @ptr from: [StoragePutFileResolvedItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_get_resolved_items(to: u64, @ptr from: [StorageGetResolvedItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_get_file_resolved_items(to: u64, @ptr from: [StorageGetFileResolvedItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_mutable_load_items(to: u64, @ptr from: [StorageMutableLoadItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_mutable_store_items(to: u64, @ptr from: [StorageMutableStoreItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_mutable_cas_items(to: u64, @ptr from: [StorageMutableCompareAndSwapItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_mutable_list_items(to: u64, @ptr from: [StorageMutableListItem], bytes: u64) -> u64 = "memcpy"
+    fn fill_tree_add_entries(to: u64, @ptr from: [RevisionTreeAddEntry], bytes: u64) -> u64 = "memcpy"
+    fn fill_tree_delete_entries(to: u64, @ptr from: [RevisionTreeDeleteEntry], bytes: u64) -> u64 = "memcpy"
+    fn fill_tree_modify_entries(to: u64, @ptr from: [RevisionTreeModifyEntry], bytes: u64) -> u64 = "memcpy"
+    fn fill_tree_move_entries(to: u64, @ptr from: [RevisionTreeMoveEntry], bytes: u64) -> u64 = "memcpy"
+    fn fill_tree_meta_set_entries(to: u64, @ptr from: [RevisionTreeMetadataSetEntry], bytes: u64) -> u64 = "memcpy"
+    fn fill_tree_meta_get_entries(to: u64, @ptr from: [RevisionTreeMetadataGetEntry], bytes: u64) -> u64 = "memcpy"
+    fn fill_tree_meta_clear_entries(to: u64, @ptr from: [RevisionTreeMetadataClearEntry], bytes: u64) -> u64 = "memcpy"
     fn calloc(count: u64, size: u64) -> u64 = "calloc"
     fn free(at: u64) = "free"
     fn pipe(mut ends: Ends) -> i32 fails { std.os.Errno } = "pipe"
@@ -88,8 +112,54 @@ priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
         LORE_EVENT_FILE_DEPENDENCY_LIST_FILE => [0]
         LORE_EVENT_FILE_DEPENDENCY_LIST_FILE_END => [0]
         LORE_EVENT_FILE_DEPENDENCY_LIST_ENTRY => [0]
+        LORE_EVENT_FILE_HASH => [0]
+        LORE_EVENT_FILE_WRITE => [0]
+        LORE_EVENT_STORAGE_PUT_ITEM_COMPLETE => [64]
+        LORE_EVENT_STORAGE_GET_ITEM_COMPLETE => [64]
+        LORE_EVENT_STORAGE_GET_METADATA_ITEM_COMPLETE => [80]
+        LORE_EVENT_STORAGE_COPY_ITEM_COMPLETE => [112]
+        LORE_EVENT_STORAGE_OBLITERATE_ITEM_COMPLETE => [72]
+        LORE_EVENT_STORAGE_UPLOAD_ITEM_COMPLETE => [72]
+        LORE_EVENT_STORAGE_MUTABLE_LOAD_ITEM_COMPLETE => [48]
+        LORE_EVENT_STORAGE_MUTABLE_STORE_ITEM_COMPLETE => [16]
+        LORE_EVENT_STORAGE_MUTABLE_COMPARE_AND_SWAP_ITEM_COMPLETE => [48]
+        LORE_EVENT_STORAGE_MUTABLE_LIST_ITEM_COMPLETE => [16]
+        LORE_EVENT_REVISION_TREE_CHILD => [16]
+        LORE_EVENT_REVISION_TREE_NODE_INFO => [64]
+        LORE_EVENT_REVISION_TREE_NODE_PATH => [56]
+        LORE_EVENT_REVISION_TREE_INFO => [128]
+        LORE_EVENT_REVISION_TREE_METADATA_GET_COMPLETE => if std.bytes.load_u32_le(event, DATA + 24) == LORE_METADATA_TYPE_STRING { [8, 32] } else { [8] }
         LORE_EVENT_METADATA => if std.bytes.load_u32_le(event, DATA + 16) == LORE_METADATA_TYPE_STRING { [0, 24] } else { [0] }
         _ => []
+    }
+}
+
+/// Union-relative offset of a `{ ptr, len }` binary slice to copy, or `0` if none.
+priv fn blob_offset(tag: u32, raw: [u8]) -> u64 {
+    match tag {
+        LORE_EVENT_METADATA => if std.bytes.load_u32_le(raw, DATA + 16) == LORE_METADATA_TYPE_BINARY { 24 } else { 0 }
+        LORE_EVENT_REVISION_TREE_METADATA_GET_COMPLETE => if std.bytes.load_u32_le(raw, DATA + 24) == LORE_METADATA_TYPE_BINARY { 32 } else { 0 }
+        LORE_EVENT_STORAGE_GET_DATA => 64
+        LORE_EVENT_STORAGE_GET_FRAGMENT => 80
+        _ => 0
+    }
+}
+
+/// Union-relative offset of an `ErrorDetail.trace_locations` array, or `0` if none.
+priv fn trace_offset(tag: u32) -> u64 {
+    match tag {
+        LORE_EVENT_COMPLETE => 32
+        LORE_EVENT_STORAGE_PUT_ITEM_COMPLETE => 80
+        LORE_EVENT_STORAGE_GET_ITEM_COMPLETE => 80
+        LORE_EVENT_STORAGE_GET_METADATA_ITEM_COMPLETE => 96
+        LORE_EVENT_STORAGE_COPY_ITEM_COMPLETE => 128
+        LORE_EVENT_STORAGE_OBLITERATE_ITEM_COMPLETE => 88
+        LORE_EVENT_STORAGE_UPLOAD_ITEM_COMPLETE => 88
+        LORE_EVENT_STORAGE_MUTABLE_LOAD_ITEM_COMPLETE => 64
+        LORE_EVENT_STORAGE_MUTABLE_STORE_ITEM_COMPLETE => 32
+        LORE_EVENT_STORAGE_MUTABLE_COMPARE_AND_SWAP_ITEM_COMPLETE => 64
+        LORE_EVENT_STORAGE_MUTABLE_LIST_ITEM_COMPLETE => 32
+        _ => 0
     }
 }
 
@@ -103,6 +173,26 @@ priv fn push_remote_bytes(mut frame: std.bytes.Bytes, from: u64, len: u64) needs
         // Should never happen for valid Lore slices; emit zero bytes so framing stays consistent.
         let zeros: Vec<u8> = Vec.filled(len, 0)
         frame.push_bytes(zeros)
+    }
+}
+
+/// Streams a length-prefixed payload from Lore's callback memory straight into the pipe using a
+/// fixed 32 KiB stack buffer, avoiding an extra heap copy inside `receive`.
+priv fn send_remote_bytes(fd: i32, from: u64, len: u64) needs { Sys } {
+    let head = std.bytes.Bytes.with_capacity(8)
+    head.push_u64_le(len)
+    send(fd, head.view_of())
+    if len == 0 { return }
+    let chunk: [u8; 32768] = [0; 32768]
+    let sent: u64 = 0
+    while sent < len {
+        let rem = len - sent
+        let n = if rem > 32768 { 32768 } else { rem }
+        if from != 0 {
+            let _ = Sys.peek(mut chunk, from + sent, n)
+        }
+        send(fd, chunk[0..n])
+        sent += n
     }
 }
 
@@ -125,12 +215,13 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
     let ptr = if tags == 0 { 0 } else { std.bytes.load_u64_le(raw, tags) }
     let count = if ptr == 0 { 0 } else { std.bytes.load_u64_le(raw, tags + 8) }
 
-    let has_binary_blob = tag == LORE_EVENT_METADATA && std.bytes.load_u32_le(raw, DATA + 16) == LORE_METADATA_TYPE_BINARY
-    let blob_count: u32 = if has_binary_blob { 1 } else { 0 }
+    let blob_off = blob_offset(tag, raw)
+    let blob_count: u32 = if blob_off != 0 { 1 } else { 0 }
 
-    let trace_ptr: u64 = if tag == LORE_EVENT_COMPLETE { std.bytes.load_u64_le(raw, DATA + 32) } else { 0 }
-    let trace_count_u64: u64 = if tag == LORE_EVENT_COMPLETE && trace_ptr != 0 {
-        std.bytes.load_u64_le(raw, DATA + 40)
+    let tr_off = trace_offset(tag)
+    let trace_ptr: u64 = if tr_off != 0 { std.bytes.load_u64_le(raw, DATA + tr_off) } else { 0 }
+    let trace_count_u64: u64 = if tr_off != 0 && trace_ptr != 0 {
+        std.bytes.load_u64_le(raw, DATA + tr_off + 8)
     } else {
         0
     }
@@ -154,13 +245,17 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
         push_remote_bytes(mut frame, std.bytes.load_u64_le(text, 0), std.bytes.load_u64_le(text, 8))
     }
 
-    if has_binary_blob {
-        let payload_ptr = std.bytes.load_u64_le(raw, DATA + 24)
-        let payload_len = std.bytes.load_u64_le(raw, DATA + 32)
-        push_remote_bytes(mut frame, payload_ptr, payload_len)
+    let fd = context.to_i32()
+    send(fd, frame.view_of())
+
+    if blob_off != 0 {
+        let payload_ptr = std.bytes.load_u64_le(raw, DATA + blob_off)
+        let payload_len = std.bytes.load_u64_le(raw, DATA + blob_off + 8)
+        send_remote_bytes(fd, payload_ptr, payload_len)
     }
 
     if trace_ptr != 0 && trace_count_u64 > 0 {
+        let traces = std.bytes.Bytes.with_capacity(trace_count_u64 * 64)
         for i in 0..trace_count_u64 {
             let loc: [u8; 40] = [0; 40]
             let _ = Sys.peek(mut loc, trace_ptr + i * TRACE_BYTES, TRACE_BYTES)
@@ -170,14 +265,13 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
             let column = std.bytes.load_u32_le(loc, 20)
             let ctx_ptr = std.bytes.load_u64_le(loc, 24)
             let ctx_len = std.bytes.load_u64_le(loc, 32)
-            push_remote_bytes(mut frame, file_ptr, file_len)
-            frame.push_u32_le(line)
-            frame.push_u32_le(column)
-            push_remote_bytes(mut frame, ctx_ptr, ctx_len)
+            push_remote_bytes(mut traces, file_ptr, file_len)
+            traces.push_u32_le(line)
+            traces.push_u32_le(column)
+            push_remote_bytes(mut traces, ctx_ptr, ctx_len)
         }
+        send(fd, traces.view_of())
     }
-
-    send(context.to_i32(), frame.view_of())
 }
 
 /// A frame that cannot be sent would leave the caller waiting for good, so that is a trap.

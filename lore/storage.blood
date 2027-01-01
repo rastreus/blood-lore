@@ -1,0 +1,1337 @@
+/// Direct handle to Lore's content-addressed and mutable store.
+///
+/// `ContentStore` is a `linear struct`: callers must consume it via `ContentStore.close`
+/// (or `ContentStore.close_quiet`), so a store handle cannot leak or be used after close.
+/// Buffers passed to `put`, `publish`, `get_into`, and `get_published_into` are handed to Lore
+/// as stationary pointers and pinned until `LORE_EVENT_END` with zero intermediate payload copies.
+namespace lore
+
+/// A 256-bit content hash used as a key or value in Lore's mutable store and by `content_hashes`.
+@derive(Copy, Eq, std.Hash)
+pub struct ContentHash {
+    priv raw: [u8; 32]
+}
+
+pub fn ContentHash.from_bytes(bytes: [u8]) -> ContentHash fails { Error } {
+    if bytes.len() != 32 {
+        fail invalid_arguments("content hash must be 32 bytes, got ${bytes.len()}")
+    }
+    ContentHash { raw: copy_32(bytes) }
+}
+
+pub fn ContentHash.from_hex(hex: str) -> ContentHash fails { Error } {
+    let bytes = decode_hex_fixed(hex, 32, "content hash")?
+    ContentHash.from_bytes(bytes)?
+}
+
+pub fn ContentHash.from_revision_id(id: RevisionId) -> ContentHash {
+    ContentHash { raw: id.bytes() }
+}
+
+pub fn ContentHash.bytes(hash: ContentHash) -> [u8; 32] {
+    hash.raw
+}
+
+pub fn ContentHash.to_hex(hash: ContentHash) -> str {
+    hex_bytes(hash.raw)
+}
+
+pub fn ContentHash.is_zero(hash: ContentHash) -> bool {
+    is_all_zero(hash.raw)
+}
+
+priv fn content_hash_from_slice(bytes: [u8]) -> Option<ContentHash> {
+    if bytes.len() < 32 || is_all_zero(bytes[0..32]) {
+        return .None
+    }
+    .Some(ContentHash { raw: copy_32(bytes[0..32]) })
+}
+
+impl std.Show for ContentHash {
+    fn show(hash: ContentHash, mut s: str) {
+        push_hex_bytes(mut s, hash.raw)
+    }
+}
+
+/// A chunk delivered while streaming content out of Lore's store.
+@derive(Eq)
+pub struct ContentChunk {
+    pub offset: u64
+    pub bytes: Vec<u8>
+}
+
+/// A byte range within stored content. `length == 0` reads from `offset` to the end.
+@derive(Copy, Eq)
+pub struct ByteRange {
+    pub offset: u64 = 0
+    pub length: u64 = 0
+}
+
+/// Computes how many bytes Lore will deliver for `(total, offset, length)`.
+/// Returns `.None` if `offset > total`.
+priv fn compute_range_len(total: u64, offset: u64, length: u64) -> Option<u64> {
+    if offset > total {
+        return .None
+    }
+    let available = total - offset
+    if length == 0 || length > available {
+        .Some(available)
+    } else {
+        .Some(length)
+    }
+}
+
+/// Kinds of keys stored in Lore's mutable key-value store.
+@derive(Copy, Eq, Show)
+pub enum ContentStore.KeyType {
+    Untyped,
+    BranchMetadata,
+    BranchId,
+    BranchLatest,
+    RepositoryMetadata,
+    RepositoryId,
+    Instance,
+    Published,
+    ScopeMetadata,
+    ScopeId,
+}
+
+pub fn ContentStore.KeyType.to_raw(kt: ContentStore.KeyType) -> u32 {
+    match kt {
+        .Untyped => LORE_KEY_TYPE_UNTYPED
+        .BranchMetadata => LORE_KEY_TYPE_BRANCH_METADATA
+        .BranchId => LORE_KEY_TYPE_BRANCH_ID
+        .BranchLatest => LORE_KEY_TYPE_BRANCH_LATEST_POINTER
+        .RepositoryMetadata => LORE_KEY_TYPE_REPOSITORY_METADATA
+        .RepositoryId => LORE_KEY_TYPE_REPOSITORY_ID
+        .Instance => LORE_KEY_TYPE_INSTANCE
+        .Published => LORE_KEY_TYPE_RESOLVE
+        .ScopeMetadata => LORE_KEY_TYPE_SCOPE_METADATA
+        .ScopeId => LORE_KEY_TYPE_SCOPE_ID
+    }
+}
+
+pub fn ContentStore.KeyType.from_raw(raw: u32) -> Option<ContentStore.KeyType> {
+    match raw {
+        LORE_KEY_TYPE_UNTYPED => .Some(.Untyped)
+        LORE_KEY_TYPE_BRANCH_METADATA => .Some(.BranchMetadata)
+        LORE_KEY_TYPE_BRANCH_ID => .Some(.BranchId)
+        LORE_KEY_TYPE_BRANCH_LATEST_POINTER => .Some(.BranchLatest)
+        LORE_KEY_TYPE_REPOSITORY_METADATA => .Some(.RepositoryMetadata)
+        LORE_KEY_TYPE_REPOSITORY_ID => .Some(.RepositoryId)
+        LORE_KEY_TYPE_INSTANCE => .Some(.Instance)
+        LORE_KEY_TYPE_RESOLVE => .Some(.Published)
+        LORE_KEY_TYPE_SCOPE_METADATA => .Some(.ScopeMetadata)
+        LORE_KEY_TYPE_SCOPE_ID => .Some(.ScopeId)
+        _ => .None
+    }
+}
+
+/// Options for opening a `ContentStore`.
+@derive(Eq)
+pub struct ContentStore.OpenOptions {
+    /// Optional server URL (e.g. `lore://127.0.0.1:PORT`). Must be non-empty when `.Some`.
+    pub remote: Option<str> = .None
+    /// Trust payloads fetched from `remote` without hashing them.
+    pub skip_verify: bool = false
+    /// Soft byte cap for incremental GC; `0` uses Lore's default.
+    pub cache_target_bytes: u64 = 0
+    /// Soft fragment cap for incremental GC; `0` uses Lore's default.
+    pub cache_target_fragments: u64 = 0
+}
+
+/// Options for `put`, `put_file`, `publish`, and `publish_file`.
+@derive(Copy, Eq)
+pub struct ContentStore.PutOptions {
+    /// Optional 16-byte context stored alongside the content hash. Zero context when `.None`.
+    pub context: Option<[u8; 16]> = .None
+    /// Also upload to the store's remote server (ignored when no remote or offline).
+    pub uploading: bool = false
+    /// Prioritize caching the fragment locally on future remote reads.
+    pub local_cache: bool = false
+    /// Ask the remote whether it already holds each fragment before compressing/uploading.
+    pub remote_query: bool = false
+    /// Leaf fragment size cap for large inputs; `0` lets Lore choose.
+    pub fixed_size_chunk: u64 = 0
+    /// Skip sparse holes when ingesting from a file path (`put_file` / `publish_file`).
+    pub skip_holes: bool = false
+}
+
+/// Outcome of writing content into a `ContentStore`.
+@derive(Copy, Eq)
+pub struct ContentStore.PutResult {
+    pub address: ContentAddress
+    pub stored_locally: bool
+    pub stored_remotely: bool
+}
+
+/// Options for reading content out of a `ContentStore`.
+@derive(Copy, Eq)
+pub struct ContentStore.GetOptions {
+    /// First content byte to read from the decompressed content.
+    pub offset: u64 = 0
+    /// Number of bytes to read from `offset`; `0` reads to the end.
+    pub length: u64 = 0
+    /// Cache fetched bytes in the local store.
+    pub local_cache: bool = false
+}
+
+/// Content resolved and read from a published mutable key.
+@derive(Eq)
+pub struct ContentStore.PublishedContent {
+    pub address: ContentAddress
+    pub bytes: Vec<u8>
+}
+
+/// Outcome of a mutable compare-and-swap operation.
+@derive(Copy, Eq)
+pub enum ContentStore.SwapResult {
+    Swapped,
+    Mismatched { current: Option<ContentHash> },
+}
+
+/// A key-value entry in Lore's mutable store.
+@derive(Copy, Eq)
+pub struct ContentStore.Entry {
+    pub key: ContentHash
+    pub value: ContentHash
+}
+
+/// Outcome of obliterating content from a `ContentStore`.
+@derive(Copy, Eq)
+pub struct ContentStore.ObliterationResult {
+    pub address: ContentAddress
+    pub removed_locally: bool
+    pub removed_from_server: bool
+}
+
+/// An open handle to Lore's content-addressed and mutable stores.
+///
+/// Linear: must be closed via `ContentStore.close` or `ContentStore.close_quiet`.
+pub linear struct ContentStore {
+    priv handle_id: u64
+    pub repository: Option<Repository>
+    pub remote: Option<str>
+    pub config: Repository.Config
+}
+
+priv fn check_store_remote(remote: Option<str>) fails { Error } {
+    if remote is .Some(url) {
+        if url.is_empty() {
+            fail invalid_arguments("remote URL must not be empty; pass .None for local-only store")
+        }
+    }
+}
+
+priv fn store_repo_path(store: ContentStore) -> Option<str> {
+    match store.repository {
+        .Some(repo) => .Some(repo.path.clone())
+        .None => .None
+    }
+}
+
+priv fn store_c_handle(store: ContentStore) -> Store {
+    Store { handle_id: store.handle_id }
+}
+
+priv fn store_context(ctx: Option<[u8; 16]>) -> Context {
+    match ctx {
+        .Some(c) => Context { data: c }
+        .None => Context {}
+    }
+}
+
+priv fn is_missing_item_error(err: Error) -> bool {
+    err.kind == .AddressNotFound || err.kind == .NotFound
+}
+
+priv fn open_store_handle(repo_path: Option<str>, in_memory: bool, options: ContentStore.OpenOptions, config: Repository.Config) -> u64 needs { Capi, Sys } fails { Error } {
+    check_store_remote(options.remote)?
+    let pump = provide { std.mem.Arena } {
+        let g = build_store_globals(repo_path, config)?
+        let has_remote: u8 = if options.remote.is_some() { 1 } else { 0 }
+        let remote_cfg = StorageRemoteConfig { remote_url: to_optional_text(options.remote)? }
+        let args = StorageOpenArgs {
+            repository_path: to_optional_text(repo_path)?
+            in_memory: if in_memory { 1 } else { 0 }
+            remote_config: remote_cfg
+            has_remote_config: has_remote
+            skip_verify: if options.skip_verify { 1 } else { 0 }
+            cache_target_bytes: options.cache_target_bytes
+            cache_target_fragments: options.cache_target_fragments
+            ..StorageOpenArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.storage_open_async(g, args, move p.callback())
+        move p
+    }
+    let handle_id: Option<u64> = .None
+    Pump.each(move pump) { ev =>
+        if ev.tag == LORE_EVENT_STORAGE_OPENED && ev.data.len() >= 8 {
+            handle_id = .Some(std.bytes.load_u64_le(ev.data, 0))
+        }
+    }?
+    match handle_id {
+        .Some(id) if id != 0 => id
+        _ => fail internal_error("storage open did not report a handle id")
+    }
+}
+
+/// Opens the repository's content store (local `.lore` store or its configured shared store).
+pub fn Repository.open_store(repo: Repository, options: ContentStore.OpenOptions = ContentStore.OpenOptions {}) -> ContentStore needs { Capi, Sys } fails { Error } {
+    let handle_id = open_store_handle(.Some(repo.path.clone()), false, options, repo.config)?
+    ContentStore {
+        handle_id
+        repository: .Some(repo.clone())
+        remote: options.remote.clone()
+        config: repo.config.clone()
+    }
+}
+
+/// Opens a fresh, empty in-memory content store (no repository or working tree).
+pub fn ContentStore.open_in_memory(options: ContentStore.OpenOptions = ContentStore.OpenOptions {}, config: Repository.Config = Repository.Config {}) -> ContentStore needs { Capi, Sys } fails { Error } {
+    let handle_id = open_store_handle(.None, true, options, config)?
+    ContentStore {
+        handle_id
+        repository: .None
+        remote: options.remote.clone()
+        config: config.clone()
+    }
+}
+
+/// Closes the store handle, flushing pending writes unless `skip_flush` is `true`.
+/// Propagates any flush error from Lore.
+pub fn ContentStore.close(move store: ContentStore, skip_flush: bool = false) needs { Capi, Sys } fails { Error } {
+    let ContentStore { handle_id, repository, remote: _, config } = move store
+    let repo_path: Option<str> = match repository {
+        .Some(r) => .Some(r.path.clone())
+        .None => .None
+    }
+    let pump = provide { std.mem.Arena } {
+        let g = build_store_globals(repo_path, config)?
+        let args = StorageCloseArgs {
+            handle: Store { handle_id }
+            skip_flush: if skip_flush { 1 } else { 0 }
+            ..StorageCloseArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.storage_close_async(g, args, move p.callback())
+        move p
+    }
+    Pump.each(move pump) { _ => () }?
+}
+
+/// Closes the store handle, discarding any close/flush error. Useful in `defer` / `errdefer`.
+pub fn ContentStore.close_quiet(move store: ContentStore) needs { Capi, Sys } {
+    let closed = try {
+        ContentStore.close(move store)?
+        true
+    } catch {
+        Error { .. } => false
+    }
+    let _ = closed
+}
+
+/// Flushes pending writes in the store to disk (a no-op on in-memory stores).
+pub fn ContentStore.flush(store: ContentStore) needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let args = StorageFlushArgs { handle: store_c_handle(store) }
+        let p = Pump.open_or_fail()?
+        Capi.storage_flush_async(g, args, move p.callback())
+        move p
+    }
+    Pump.each(move pump) { _ => () }?
+}
+
+priv fn decode_put_complete(ev: Event) -> Option<(ContentStore.PutResult, Option<Error>)> {
+    if ev.tag != LORE_EVENT_STORAGE_PUT_ITEM_COMPLETE || ev.data.len() < 98 {
+        return .None
+    }
+    let addr = raw_address_from_slice(ev.data[8..56])
+    let err = decode_item_error(ev, 56)
+    let stored_local = ev.data[96] != 0
+    let stored_remote = ev.data[97] != 0
+    .Some((ContentStore.PutResult { address: addr, stored_locally: stored_local, stored_remotely: stored_remote }, move err))
+}
+
+priv fn drain_put_result(move pump: Pump) -> ContentStore.PutResult needs { Sys } fails { Error } {
+    let outcome: Option<ContentStore.PutResult> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = try {
+        Pump.each(move pump) { ev =>
+            if decode_put_complete(ev) is .Some((res, err)) {
+                outcome = .Some(res)
+                if move err is .Some(e) { item_err = .Some(move e) }
+            }
+        }?
+        .None
+    } catch { e => .Some(move e) }
+    if move call_err is .Some(e) { fail e }
+    if move item_err is .Some(e) { fail e }
+    match outcome {
+        .Some(res) => res
+        .None => fail internal_error("storage put did not report an item result")
+    }
+}
+
+/// Stores `bytes` directly in `store` under `partition` without copying `bytes` into an
+/// intermediate Blood buffer. `bytes` stays stationary and pinned until `LORE_EVENT_END`.
+pub fn ContentStore.put(store: ContentStore, bytes: [u8], partition: RepositoryId, options: ContentStore.PutOptions = ContentStore.PutOptions {}) -> ContentStore.PutResult needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StoragePutItem {
+            id: 1
+            partition: to_c_partition(partition)
+            context: store_context(options.context)
+            data: Bytes { ptr: slice_ptr(bytes), len: bytes.len() }
+            remote_write: if options.uploading { 1 } else { 0 }
+            local_cache: if options.local_cache { 1 } else { 0 }
+            remote_query: if options.remote_query { 1 } else { 0 }
+            fixed_size_chunk: options.fixed_size_chunk
+            ..StoragePutItem {}
+        }
+        let item_bytes = std.mem.size_of<StoragePutItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage put item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_put_items(ptr, [move item], item_bytes)
+        let args = StoragePutArgs {
+            handle: store_c_handle(store)
+            items: StoragePutItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_put_async(g, args, move pump.callback())
+        let res = drain_put_result(move pump)?
+        keep_bytes(bytes)
+        res
+    }
+}
+
+/// Stores the contents of a file on disk without loading it into Blood memory.
+pub fn ContentStore.put_file(store: ContentStore, path: str, partition: RepositoryId, options: ContentStore.PutOptions = ContentStore.PutOptions {}) -> ContentStore.PutResult needs { Capi, Sys } fails { Error } {
+    let abs = absolute_path(path)?
+    provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StoragePutFileItem {
+            id: 1
+            partition: to_c_partition(partition)
+            context: store_context(options.context)
+            path: to_text(abs)?
+            remote_write: if options.uploading { 1 } else { 0 }
+            local_cache: if options.local_cache { 1 } else { 0 }
+            remote_query: if options.remote_query { 1 } else { 0 }
+            skip_holes: if options.skip_holes { 1 } else { 0 }
+            fixed_size_chunk: options.fixed_size_chunk
+            ..StoragePutFileItem {}
+        }
+        let item_bytes = std.mem.size_of<StoragePutFileItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage put file item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_put_file_items(ptr, [move item], item_bytes)
+        let args = StoragePutFileArgs {
+            handle: store_c_handle(store)
+            items: StoragePutFileItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_put_file_async(g, args, move pump.callback())
+        drain_put_result(move pump)?
+    }
+}
+
+/// Stores `bytes` and publishes its hash under `key` (`KeyType.Published`) in one call.
+/// Empty `bytes` removes the local key mapping instead of storing content.
+pub fn ContentStore.publish(store: ContentStore, bytes: [u8], key: ContentHash, partition: RepositoryId, options: ContentStore.PutOptions = ContentStore.PutOptions {}) -> ContentStore.PutResult needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StoragePutResolvedItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            context: store_context(options.context)
+            data: Bytes { ptr: slice_ptr(bytes), len: bytes.len() }
+            remote_write: if options.uploading { 1 } else { 0 }
+            local_cache: if options.local_cache { 1 } else { 0 }
+            remote_query: if options.remote_query { 1 } else { 0 }
+            fixed_size_chunk: options.fixed_size_chunk
+            ..StoragePutResolvedItem {}
+        }
+        let item_bytes = std.mem.size_of<StoragePutResolvedItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage publish item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_put_resolved_items(ptr, [move item], item_bytes)
+        let args = StoragePutResolvedArgs {
+            handle: store_c_handle(store)
+            items: StoragePutResolvedItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_put_resolved_async(g, args, move pump.callback())
+        let res = drain_put_result(move pump)?
+        keep_bytes(bytes)
+        res
+    }
+}
+
+/// Stores a file on disk and publishes its hash under `key` (`KeyType.Published`) in one call.
+pub fn ContentStore.publish_file(store: ContentStore, path: str, key: ContentHash, partition: RepositoryId, options: ContentStore.PutOptions = ContentStore.PutOptions {}) -> ContentStore.PutResult needs { Capi, Sys } fails { Error } {
+    let abs = absolute_path(path)?
+    provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StoragePutFileResolvedItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            context: store_context(options.context)
+            path: to_text(abs)?
+            remote_write: if options.uploading { 1 } else { 0 }
+            local_cache: if options.local_cache { 1 } else { 0 }
+            remote_query: if options.remote_query { 1 } else { 0 }
+            skip_holes: if options.skip_holes { 1 } else { 0 }
+            fixed_size_chunk: options.fixed_size_chunk
+            ..StoragePutFileResolvedItem {}
+        }
+        let item_bytes = std.mem.size_of<StoragePutFileResolvedItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage publish file item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_put_file_resolved_items(ptr, [move item], item_bytes)
+        let args = StoragePutFileResolvedArgs {
+            handle: store_c_handle(store)
+            items: StoragePutFileResolvedItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_put_file_resolved_async(g, args, move pump.callback())
+        drain_put_result(move pump)?
+    }
+}
+
+priv fn stored_content_result(store: ContentStore, address: ContentAddress, partition: RepositoryId) -> Result<StoredContent, Error> needs { Capi, Sys } {
+    try {
+        let outcome: Option<StoredContent> = .None
+        let item_err: Option<Error> = .None
+        let call_err: Option<Error> = provide { std.mem.Arena } {
+            let g = build_store_globals(store_repo_path(store), store.config)?
+            let item = StorageGetMetadataItem {
+                id: 1
+                partition: to_c_partition(partition)
+                address: to_c_address(address)
+            }
+            let item_bytes = std.mem.size_of<StorageGetMetadataItem>()
+            let ptr = Sys.calloc(1, item_bytes)
+            if ptr == 0 { fail internal_error("out of memory allocating storage metadata item") }
+            defer Sys.free(ptr)
+            let _ = Sys.fill_get_metadata_items(ptr, [move item], item_bytes)
+            let args = StorageGetMetadataArgs {
+                handle: store_c_handle(store)
+                items: StorageGetMetadataItemArray { ptr, count: 1 }
+            }
+            let pump = Pump.open_or_fail()?
+            Capi.storage_get_metadata_async(g, args, move pump.callback())
+            try {
+                Pump.each(move pump) { ev =>
+                    if ev.tag == LORE_EVENT_STORAGE_GET_METADATA_ITEM_COMPLETE && ev.data.len() >= 112 {
+                        if decode_item_error(ev, 72) is .Some(e) {
+                            item_err = .Some(move e)
+                        } else {
+                            outcome = .Some(StoredContent {
+                                address: raw_address_from_slice(ev.data[8..56])
+                                size: std.bytes.load_u64_le(ev.data, 64)
+                                payload_size: std.bytes.load_u32_le(ev.data, 60)
+                            })
+                        }
+                    }
+                }?
+                .None
+            } catch { e => .Some(move e) }
+        }
+        if move item_err is .Some(e) { fail e }
+        if move call_err is .Some(e) { fail e }
+        match outcome {
+            .Some(meta) => meta
+            .None => fail internal_error("storage metadata did not report an item result")
+        }
+    }
+}
+
+/// Returns how `store` holds content at `address` in `partition`, or `.None` if absent.
+pub fn ContentStore.stored_content(store: ContentStore, address: ContentAddress, partition: RepositoryId) -> Option<StoredContent> needs { Capi, Sys } fails { Error } {
+    try {
+        .Some(stored_content_result(store, address, partition)?)
+    } catch {
+        e => {
+            if is_missing_item_error(e) { .None } else { fail e }
+        }
+    }
+}
+
+/// Reads content at `address` directly into caller-owned `dest` with zero payload copies across
+/// the event pipe. Fails with `Error.Kind.Oversized` (118) if the requested range exceeds `dest`.
+/// Returns the exact number of bytes written.
+pub fn ContentStore.get_into(store: ContentStore, address: ContentAddress, partition: RepositoryId, mut dest: [u8], options: ContentStore.GetOptions = ContentStore.GetOptions {}) -> u64 needs { Capi, Sys } fails { Error } {
+    if dest.is_empty() {
+        if is_all_zero(address.hash) && options.offset == 0 {
+            return 0
+        }
+        let meta = stored_content_result(store, address, partition)?
+        let .Some(needed) = compute_range_len(meta.size, options.offset, options.length) else {
+            fail invalid_arguments("offset ${options.offset} exceeds content size ${meta.size}")
+        }
+        if needed == 0 {
+            return 0
+        }
+        fail Error.from_code(LORE_ERROR_CODE_OVERSIZED, "destination buffer is empty; need $needed bytes")
+    }
+    let header_size: Option<u64> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageGetItem {
+            id: 1
+            partition: to_c_partition(partition)
+            address: to_c_address(address)
+            offset: options.offset
+            length: options.length
+            streaming: 0
+            local_cache: if options.local_cache { 1 } else { 0 }
+            data_out: BytesMut { ptr: slice_ptr(dest), len: dest.len() }
+            ..StorageGetItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageGetItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage get item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_get_items(ptr, [move item], item_bytes)
+        let args = StorageGetArgs {
+            handle: store_c_handle(store)
+            items: StorageGetItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_get_async(g, args, move pump.callback())
+        let err: Option<Error> = try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_GET_HEADER && ev.data.len() >= 64 {
+                    header_size = .Some(std.bytes.load_u64_le(ev.data, 56))
+                } else if ev.tag == LORE_EVENT_STORAGE_GET_ITEM_COMPLETE && ev.data.len() >= 96 {
+                    if decode_item_error(ev, 56) is .Some(e) {
+                        item_err = .Some(move e)
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+        keep_mut_bytes(mut dest)
+        move err
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+    match header_size {
+        .Some(total) => match compute_range_len(total, options.offset, options.length) {
+            .Some(n) => n
+            .None => fail invalid_arguments("offset ${options.offset} exceeds content size $total")
+        }
+        .None => if is_all_zero(address.hash) && options.offset == 0 { 0 } else { fail internal_error("storage get did not report a header") }
+    }
+}
+
+/// Reads the requested content (or byte range) into a freshly allocated `Vec<u8>`.
+/// Queries fragment metadata first so it allocates once and uses `get_into` with zero pipe copies.
+pub fn ContentStore.get(store: ContentStore, address: ContentAddress, partition: RepositoryId, options: ContentStore.GetOptions = ContentStore.GetOptions {}) -> Vec<u8> needs { Capi, Sys } fails { Error } {
+    if is_all_zero(address.hash) && options.offset == 0 {
+        return []
+    }
+    let meta = stored_content_result(store, address, partition)?
+    let .Some(read_len) = compute_range_len(meta.size, options.offset, options.length) else {
+        fail invalid_arguments("offset ${options.offset} exceeds content size ${meta.size}")
+    }
+    if read_len == 0 {
+        return []
+    }
+    let out: Vec<u8> = Vec.filled(read_len, 0)
+    let written = store.get_into(address, partition, mut out, options)?
+    if written < read_len {
+        out.slice(0, written)
+    } else {
+        out
+    }
+}
+
+/// Streams content leaf-by-leaf to `on_chunk` on the caller thread.
+pub fn ContentStore.get_chunks(store: ContentStore, address: ContentAddress, partition: RepositoryId, options: ContentStore.GetOptions = ContentStore.GetOptions {}, on_chunk: ContentChunk -> ()) needs { Capi, Sys } fails { Error } {
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageGetItem {
+            id: 1
+            partition: to_c_partition(partition)
+            address: to_c_address(address)
+            offset: options.offset
+            length: options.length
+            streaming: 1
+            local_cache: if options.local_cache { 1 } else { 0 }
+            data_out: BytesMut {}
+            ..StorageGetItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageGetItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage get item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_get_items(ptr, [move item], item_bytes)
+        let args = StorageGetArgs {
+            handle: store_c_handle(store)
+            items: StorageGetItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_get_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_GET_DATA && ev.data.len() >= 80 && ev.blobs.len() > 0 {
+                    let offset = std.bytes.load_u64_le(ev.data, 56)
+                    let bytes = ev.blobs[0].clone()
+                    if !bytes.is_empty() {
+                        on_chunk(ContentChunk { offset, bytes: move bytes })
+                    }
+                } else if ev.tag == LORE_EVENT_STORAGE_GET_ITEM_COMPLETE && ev.data.len() >= 96 {
+                    if decode_item_error(ev, 56) is .Some(e) {
+                        item_err = .Some(move e)
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+}
+
+/// Writes content at `address` directly to a file at `path` without buffering in Blood memory.
+pub fn ContentStore.get_file(store: ContentStore, address: ContentAddress, partition: RepositoryId, path: str, options: ContentStore.GetOptions = ContentStore.GetOptions {}) needs { Capi, Sys } fails { Error } {
+    let abs = absolute_path(path)?
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageGetFileItem {
+            id: 1
+            partition: to_c_partition(partition)
+            address: to_c_address(address)
+            path: to_text(abs)?
+            offset: options.offset
+            length: options.length
+            local_cache: if options.local_cache { 1 } else { 0 }
+            ..StorageGetFileItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageGetFileItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage get file item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_get_file_items(ptr, [move item], item_bytes)
+        let args = StorageGetFileArgs {
+            handle: store_c_handle(store)
+            items: StorageGetFileItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_get_file_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_GET_ITEM_COMPLETE && ev.data.len() >= 96 {
+                    if decode_item_error(ev, 56) is .Some(e) {
+                        item_err = .Some(move e)
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+}
+
+priv fn copy_chunk_into(mut buf: Vec<u8>, offset: u64, chunk: [u8]) {
+    let end = offset + chunk.len()
+    if end > buf.len() {
+        buf.resize_u8(end, 0)
+    }
+    for i in 0..chunk.len() {
+        buf[offset + i] = chunk[i]
+    }
+}
+
+/// Resolves published `key` and streams its content into a single `Vec<u8>`.
+/// Returns `.None` if the key is unset or the store does not hold its content.
+pub fn ContentStore.get_published(store: ContentStore, key: ContentHash, partition: RepositoryId, context: Option<[u8; 16]> = .None, local_cache: bool = false) -> Option<ContentStore.PublishedContent> needs { Capi, Sys } fails { Error } {
+    let buf: Vec<u8> = []
+    let addr: Option<ContentAddress> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageGetResolvedItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            context: store_context(context)
+            streaming: 1
+            local_cache: if local_cache { 1 } else { 0 }
+            fragments: 0
+            data_out: BytesMut {}
+            ..StorageGetResolvedItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageGetResolvedItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage get resolved item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_get_resolved_items(ptr, [move item], item_bytes)
+        let args = StorageGetResolvedArgs {
+            handle: store_c_handle(store)
+            items: StorageGetResolvedItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_get_resolved_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_GET_HEADER && ev.data.len() >= 64 {
+                    let size = std.bytes.load_u64_le(ev.data, 56)
+                    buf = Vec.filled(size, 0)
+                } else if ev.tag == LORE_EVENT_STORAGE_GET_DATA && ev.data.len() >= 80 && ev.blobs.len() > 0 {
+                    let offset = std.bytes.load_u64_le(ev.data, 56)
+                    copy_chunk_into(mut buf, offset, ev.blobs[0])
+                } else if ev.tag == LORE_EVENT_STORAGE_GET_ITEM_COMPLETE && ev.data.len() >= 96 {
+                    if decode_item_error(ev, 56) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        addr = .Some(raw_address_from_slice(ev.data[8..56]))
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) {
+        if is_missing_item_error(e) { return .None }
+        fail e
+    }
+    if move call_err is .Some(e) { fail e }
+    match addr {
+        .Some(a) => .Some(ContentStore.PublishedContent { address: a, bytes: move buf })
+        .None => fail internal_error("storage get_resolved did not report an item result")
+    }
+}
+
+/// Resolves published `key` and writes its content directly into caller-owned `dest`.
+/// Returns `.None` if the key is unset or the store does not hold its content.
+pub fn ContentStore.get_published_into(store: ContentStore, key: ContentHash, partition: RepositoryId, mut dest: [u8], context: Option<[u8; 16]> = .None, local_cache: bool = false) -> Option<(ContentAddress, u64)> needs { Capi, Sys } fails { Error } {
+    if dest.is_empty() {
+        let resolved = store.mutable_load(key, partition, .Published)?
+        let .Some(hash) = resolved else { return .None }
+        let addr = ContentAddress { hash: hash.bytes(), context: context ?? [0; 16] }
+        let .Some(meta) = store.stored_content(addr, partition)? else { return .None }
+        if meta.size > 0 {
+            fail Error.from_code(LORE_ERROR_CODE_OVERSIZED, "destination buffer is empty; need ${meta.size} bytes")
+        }
+        return .Some((addr, 0))
+    }
+    let header_size: Option<u64> = .None
+    let addr: Option<ContentAddress> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageGetResolvedItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            context: store_context(context)
+            streaming: 0
+            local_cache: if local_cache { 1 } else { 0 }
+            fragments: 0
+            data_out: BytesMut { ptr: slice_ptr(dest), len: dest.len() }
+            ..StorageGetResolvedItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageGetResolvedItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage get resolved item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_get_resolved_items(ptr, [move item], item_bytes)
+        let args = StorageGetResolvedArgs {
+            handle: store_c_handle(store)
+            items: StorageGetResolvedItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_get_resolved_async(g, args, move pump.callback())
+        let err: Option<Error> = try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_GET_HEADER && ev.data.len() >= 64 {
+                    header_size = .Some(std.bytes.load_u64_le(ev.data, 56))
+                } else if ev.tag == LORE_EVENT_STORAGE_GET_ITEM_COMPLETE && ev.data.len() >= 96 {
+                    if decode_item_error(ev, 56) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        addr = .Some(raw_address_from_slice(ev.data[8..56]))
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+        keep_mut_bytes(mut dest)
+        move err
+    }
+    if move item_err is .Some(e) {
+        if is_missing_item_error(e) { return .None }
+        fail e
+    }
+    if move call_err is .Some(e) { fail e }
+    match addr {
+        .Some(a) => .Some((a, header_size ?? 0))
+        .None => fail internal_error("storage get_resolved did not report an item result")
+    }
+}
+
+/// Resolves published `key` and streams its leaf fragments to `on_chunk`.
+pub fn ContentStore.get_published_chunks(store: ContentStore, key: ContentHash, partition: RepositoryId, context: Option<[u8; 16]> = .None, local_cache: bool = false, on_chunk: ContentChunk -> ()) -> Option<ContentAddress> needs { Capi, Sys } fails { Error } {
+    let addr: Option<ContentAddress> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageGetResolvedItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            context: store_context(context)
+            streaming: 1
+            local_cache: if local_cache { 1 } else { 0 }
+            fragments: 0
+            data_out: BytesMut {}
+            ..StorageGetResolvedItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageGetResolvedItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage get resolved item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_get_resolved_items(ptr, [move item], item_bytes)
+        let args = StorageGetResolvedArgs {
+            handle: store_c_handle(store)
+            items: StorageGetResolvedItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_get_resolved_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_GET_DATA && ev.data.len() >= 80 && ev.blobs.len() > 0 {
+                    let offset = std.bytes.load_u64_le(ev.data, 56)
+                    let bytes = ev.blobs[0].clone()
+                    if !bytes.is_empty() {
+                        on_chunk(ContentChunk { offset, bytes: move bytes })
+                    }
+                } else if ev.tag == LORE_EVENT_STORAGE_GET_ITEM_COMPLETE && ev.data.len() >= 96 {
+                    if decode_item_error(ev, 56) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        addr = .Some(raw_address_from_slice(ev.data[8..56]))
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) {
+        if is_missing_item_error(e) { return .None }
+        fail e
+    }
+    if move call_err is .Some(e) { fail e }
+    addr
+}
+
+/// Resolves published `key` and writes its content directly to `path`.
+pub fn ContentStore.get_published_file(store: ContentStore, key: ContentHash, partition: RepositoryId, path: str, context: Option<[u8; 16]> = .None, options: ContentStore.GetOptions = ContentStore.GetOptions {}) -> Option<ContentAddress> needs { Capi, Sys } fails { Error } {
+    let abs = absolute_path(path)?
+    let addr: Option<ContentAddress> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageGetFileResolvedItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            context: store_context(context)
+            path: to_text(abs)?
+            offset: options.offset
+            length: options.length
+            local_cache: if options.local_cache { 1 } else { 0 }
+            ..StorageGetFileResolvedItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageGetFileResolvedItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage get file resolved item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_get_file_resolved_items(ptr, [move item], item_bytes)
+        let args = StorageGetFileResolvedArgs {
+            handle: store_c_handle(store)
+            items: StorageGetFileResolvedItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_get_file_resolved_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_GET_ITEM_COMPLETE && ev.data.len() >= 96 {
+                    if decode_item_error(ev, 56) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        addr = .Some(raw_address_from_slice(ev.data[8..56]))
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) {
+        if is_missing_item_error(e) { return .None }
+        fail e
+    }
+    if move call_err is .Some(e) { fail e }
+    addr
+}
+
+/// Copies content association from `from` partition to `to` partition (and optionally a new context).
+pub fn ContentStore.copy_content(store: ContentStore, address: ContentAddress, from: RepositoryId, to: RepositoryId, context: Option<[u8; 16]> = .None) -> ContentAddress needs { Capi, Sys } fails { Error } {
+    let target_ctx = context ?? address.context
+    let outcome: Option<ContentAddress> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageCopyItem {
+            id: 1
+            source_partition: to_c_partition(from)
+            target_partition: to_c_partition(to)
+            source_address: to_c_address(address)
+            target_context: to_c_context(target_ctx)
+        }
+        let item_bytes = std.mem.size_of<StorageCopyItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage copy item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_copy_items(ptr, [move item], item_bytes)
+        let args = StorageCopyArgs {
+            handle: store_c_handle(store)
+            items: StorageCopyItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_copy_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_COPY_ITEM_COMPLETE && ev.data.len() >= 144 {
+                    if decode_item_error(ev, 104) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        outcome = .Some(ContentAddress {
+                            hash: copy_32(ev.data[40..72])
+                            context: copy_16(ev.data[88..104])
+                        })
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+    match outcome {
+        .Some(a) => a
+        .None => fail internal_error("storage copy did not report an item result")
+    }
+}
+
+/// Uploads locally stored content at `address` to the store's remote server.
+/// Returns `true` if bytes were uploaded, or `false` if the server already held it.
+pub fn ContentStore.upload(store: ContentStore, address: ContentAddress, partition: RepositoryId) -> bool needs { Capi, Sys } fails { Error } {
+    let outcome: Option<bool> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageUploadItem {
+            id: 1
+            partition: to_c_partition(partition)
+            address: to_c_address(address)
+        }
+        let item_bytes = std.mem.size_of<StorageUploadItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage upload item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_upload_items(ptr, [move item], item_bytes)
+        let args = StorageUploadArgs {
+            handle: store_c_handle(store)
+            items: StorageUploadItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_upload_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_UPLOAD_ITEM_COMPLETE && ev.data.len() >= 104 {
+                    if decode_item_error(ev, 64) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        outcome = .Some(ev.data[56] == 0)
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+    match outcome {
+        .Some(uploaded) => uploaded
+        .None => fail internal_error("storage upload did not report an item result")
+    }
+}
+
+/// Permanently removes content at `address` in `partition` from the local store (and remote if configured).
+pub fn ContentStore.obliterate(store: ContentStore, address: ContentAddress, partition: RepositoryId) -> ContentStore.ObliterationResult needs { Capi, Sys } fails { Error } {
+    let has_remote = store.remote.is_some()
+    let outcome: Option<ContentStore.ObliterationResult> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageObliterateItem {
+            id: 1
+            partition: to_c_partition(partition)
+            address: to_c_address(address)
+        }
+        let item_bytes = std.mem.size_of<StorageObliterateItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating storage obliterate item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_obliterate_items(ptr, [move item], item_bytes)
+        let args = StorageObliterateArgs {
+            handle: store_c_handle(store)
+            items: StorageObliterateItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_obliterate_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_OBLITERATE_ITEM_COMPLETE && ev.data.len() >= 104 {
+                    if decode_item_error(ev, 64) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        let local_ok = ev.data[56] != 0 && ev.data[58] == 0
+                        let remote_ok = has_remote && ev.data[57] != 0 && ev.data[59] == 0
+                        outcome = .Some(ContentStore.ObliterationResult {
+                            address: raw_address_from_slice(ev.data[8..56])
+                            removed_locally: local_ok
+                            removed_from_server: remote_ok
+                        })
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+    match outcome {
+        .Some(res) => res
+        .None => fail internal_error("storage obliterate did not report an item result")
+    }
+}
+
+/// Reads a value from the local mutable store. Returns `.None` if absent or all-zero.
+pub fn ContentStore.mutable_load(store: ContentStore, key: ContentHash, partition: RepositoryId, key_type: ContentStore.KeyType = .Untyped) -> Option<ContentHash> needs { Capi, Sys } fails { Error } {
+    let outcome: Option<Option<ContentHash>> = .None
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let item = StorageMutableLoadItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            key_type: key_type.to_raw()
+            ..StorageMutableLoadItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageMutableLoadItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating mutable load item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_mutable_load_items(ptr, [move item], item_bytes)
+        let args = StorageMutableLoadArgs {
+            handle: store_c_handle(store)
+            items: StorageMutableLoadItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_mutable_load_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_MUTABLE_LOAD_ITEM_COMPLETE && ev.data.len() >= 80 {
+                    if decode_item_error(ev, 40) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        outcome = .Some(content_hash_from_slice(ev.data[8..40]))
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) {
+        if is_missing_item_error(e) { return .None }
+        fail e
+    }
+    if move call_err is .Some(e) { fail e }
+    match outcome {
+        .Some(v) => v
+        .None => .None
+    }
+}
+
+/// Sets or removes (when `value` is `.None` or zero) a key in the local mutable store.
+pub fn ContentStore.mutable_store(store: ContentStore, key: ContentHash, value: Option<ContentHash>, partition: RepositoryId, key_type: ContentStore.KeyType = .Untyped) needs { Capi, Sys } fails { Error } {
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let val_hash = match value {
+            .Some(v) => to_c_hash(v.bytes())
+            .None => Hash {}
+        }
+        let item = StorageMutableStoreItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            value: val_hash
+            key_type: key_type.to_raw()
+            ..StorageMutableStoreItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageMutableStoreItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating mutable store item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_mutable_store_items(ptr, [move item], item_bytes)
+        let args = StorageMutableStoreArgs {
+            handle: store_c_handle(store)
+            items: StorageMutableStoreItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_mutable_store_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_MUTABLE_STORE_ITEM_COMPLETE && ev.data.len() >= 48 {
+                    if decode_item_error(ev, 8) is .Some(e) {
+                        item_err = .Some(move e)
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+}
+
+/// Atomically replaces `key`'s value in the local mutable store if it currently holds `expected`.
+pub fn ContentStore.compare_and_swap(store: ContentStore, key: ContentHash, partition: RepositoryId, expected: Option<ContentHash>, new_value: Option<ContentHash>, key_type: ContentStore.KeyType = .Untyped) -> ContentStore.SwapResult needs { Capi, Sys } fails { Error } {
+    let wanted: Option<ContentHash> = match expected {
+        .Some(h) if !h.is_zero() => .Some(h)
+        _ => .None
+    }
+    let previous: Option<ContentHash> = .None
+    let saw_complete = false
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let exp_hash = match expected {
+            .Some(v) => to_c_hash(v.bytes())
+            .None => Hash {}
+        }
+        let new_hash = match new_value {
+            .Some(v) => to_c_hash(v.bytes())
+            .None => Hash {}
+        }
+        let item = StorageMutableCompareAndSwapItem {
+            id: 1
+            partition: to_c_partition(partition)
+            key: to_c_hash(key.bytes())
+            expected: exp_hash
+            value: new_hash
+            key_type: key_type.to_raw()
+            ..StorageMutableCompareAndSwapItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageMutableCompareAndSwapItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating mutable CAS item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_mutable_cas_items(ptr, [move item], item_bytes)
+        let args = StorageMutableCompareAndSwapArgs {
+            handle: store_c_handle(store)
+            items: StorageMutableCompareAndSwapItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_mutable_compare_and_swap_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_MUTABLE_COMPARE_AND_SWAP_ITEM_COMPLETE && ev.data.len() >= 80 {
+                    if decode_item_error(ev, 40) is .Some(e) {
+                        item_err = .Some(move e)
+                    } else {
+                        previous = content_hash_from_slice(ev.data[8..40])
+                        saw_complete = true
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+    if !saw_complete { fail internal_error("storage compare_and_swap did not report an item result") }
+    if previous == wanted {
+        .Swapped
+    } else {
+        .Mismatched { current: previous }
+    }
+}
+
+/// Lists entries of `key_type` in the local mutable store, optionally filtered by `partition`.
+pub fn ContentStore.mutable_list(store: ContentStore, key_type: ContentStore.KeyType, partition: Option<RepositoryId> = .None) -> Vec<ContentStore.Entry> needs { Capi, Sys } fails { Error } {
+    let entries: Vec<ContentStore.Entry> = []
+    let item_err: Option<Error> = .None
+    let call_err: Option<Error> = provide { std.mem.Arena } {
+        let g = build_store_globals(store_repo_path(store), store.config)?
+        let part = match partition {
+            .Some(id) => to_c_partition(id)
+            .None => Partition {}
+        }
+        let item = StorageMutableListItem {
+            id: 1
+            partition: part
+            key_type: key_type.to_raw()
+            ..StorageMutableListItem {}
+        }
+        let item_bytes = std.mem.size_of<StorageMutableListItem>()
+        let ptr = Sys.calloc(1, item_bytes)
+        if ptr == 0 { fail internal_error("out of memory allocating mutable list item") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_mutable_list_items(ptr, [move item], item_bytes)
+        let args = StorageMutableListArgs {
+            handle: store_c_handle(store)
+            items: StorageMutableListItemArray { ptr, count: 1 }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.storage_mutable_list_async(g, args, move pump.callback())
+        try {
+            Pump.each(move pump) { ev =>
+                if ev.tag == LORE_EVENT_STORAGE_MUTABLE_LIST_ENTRY && ev.data.len() >= 72 {
+                    if content_hash_from_slice(ev.data[8..40]) is .Some(k) {
+                        if content_hash_from_slice(ev.data[40..72]) is .Some(v) {
+                            entries.push(ContentStore.Entry { key: k, value: v })
+                        }
+                    }
+                } else if ev.tag == LORE_EVENT_STORAGE_MUTABLE_LIST_ITEM_COMPLETE && ev.data.len() >= 48 {
+                    if decode_item_error(ev, 8) is .Some(e) {
+                        item_err = .Some(move e)
+                    }
+                }
+            }?
+            .None
+        } catch { e => .Some(move e) }
+    }
+    if move item_err is .Some(e) { fail e }
+    if move call_err is .Some(e) { fail e }
+    entries
+}

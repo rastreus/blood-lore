@@ -4,7 +4,9 @@ test "error kinds match named Lore error codes" {
     assert Error.Kind.from_code(-1) == .Internal
     assert Error.Kind.from_code(3) == .InvalidArguments
     assert Error.Kind.from_code(4) == .InvalidPath
+    assert Error.Kind.from_code(5) == .InvalidAddress
     assert Error.Kind.from_code(6) == .NotALink
+    assert Error.Kind.from_code(8) == .InvalidNodeHierarchy
     assert Error.Kind.from_code(9) == .NotSupported
     assert Error.Kind.from_code(16) == .NotAuthenticated
     assert Error.Kind.from_code(17) == .NotAuthorized
@@ -31,6 +33,7 @@ test "error kinds match named Lore error codes" {
     assert Error.Kind.from_code(59) == .AlreadyExists
     assert Error.Kind.from_code(79) == .NotFound
     assert Error.Kind.from_code(80) == .AddressNotFound
+    assert Error.Kind.from_code(81) == .PayloadNotFound
     assert Error.Kind.from_code(82) == .FileNotFound
     assert Error.Kind.from_code(83) == .NodeNotFound
     assert Error.Kind.from_code(86) == .LayerNotFound
@@ -41,6 +44,7 @@ test "error kinds match named Lore error codes" {
     assert Error.Kind.from_code(91) == .LockNotFound
     assert Error.Kind.from_code(110) == .MissingIdentity
     assert Error.Kind.from_code(111) == .NoRemote
+    assert Error.Kind.from_code(118) == .Oversized
     assert Error.Kind.from_code(193) == .ShutDown
     assert Error.Kind.from_code(194) == .CallsStillRunning
 }

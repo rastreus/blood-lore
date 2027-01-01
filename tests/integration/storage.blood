@@ -1,0 +1,591 @@
+namespace integration
+
+priv const BIG_SIZE: u64 = 4 * 1024 * 1024
+
+/// Generates deterministic non-repeating bytes via xorshift32 so Lore splits across multiple
+/// fragments and compression cannot trivially collapse the payload.
+priv fn patterned_bytes(len: u64, seed: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(len, 0)
+    let state: u32 = if seed == 0 { 0xA341316C } else { seed }
+    let i: u64 = 0
+    while i < len {
+        state = state ^ (state << 13)
+        state = state ^ (state >> 17)
+        state = state ^ (state << 5)
+        out[i] = (state & 0xFF).to_u8()
+        if i + 1 < len { out[i + 1] = ((state >> 8) & 0xFF).to_u8() }
+        if i + 2 < len { out[i + 2] = ((state >> 16) & 0xFF).to_u8() }
+        if i + 3 < len { out[i + 3] = ((state >> 24) & 0xFF).to_u8() }
+        i += 4
+    }
+    out
+}
+
+priv fn make_repo_id(seed: u8) -> lore.RepositoryId fails { lore.Error } {
+    let raw: [u8; 16] = [seed; 16]
+    lore.RepositoryId.from_bytes(raw)?
+}
+
+priv fn make_content_hash(seed: u8) -> lore.ContentHash fails { lore.Error } {
+    let raw: [u8; 32] = [seed; 32]
+    lore.ContentHash.from_bytes(raw)?
+}
+
+priv fn reassemble_chunks(chunks: Vec<lore.ContentChunk>, expected_len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(expected_len, 0)
+    for c in chunks {
+        for i in 0..c.bytes.len() {
+            if c.offset + i < expected_len {
+                out[c.offset + i] = c.bytes[i]
+            }
+        }
+    }
+    out
+}
+
+priv fn check_mem_store(mem: lore.ContentStore, base: str, payload: Vec<u8>, small: Vec<u8>, part: lore.RepositoryId, other_part: lore.RepositoryId, range_off: u64, range_len: u64) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let put_res = mem.put(payload, part)?
+    expect(put_res.stored_locally && !put_res.stored_remotely, "mem_put", "expected local-only put")?
+    let .Some(meta) = mem.stored_content(put_res.address, part)? else {
+        fail TestFailed { name: "mem_meta", why: "stored_content returned None" }
+    }
+    expect(meta.size == BIG_SIZE, "mem_meta_size", "expected size $BIG_SIZE, got ${meta.size}")?
+
+    let whole = mem.get(put_res.address, part)?
+    expect(whole == payload, "mem_get", "4 MiB get mismatch")?
+
+    let dst: Vec<u8> = Vec.filled(range_len, 0)
+    let wrote = mem.get_into(put_res.address, part, mut dst, lore.ContentStore.GetOptions { offset: range_off, length: range_len })?
+    expect(wrote == range_len && dst.view_of() == payload[range_off..range_off + range_len], "mem_get_into_range", "range read mismatch")?
+
+    let too_small: Vec<u8> = Vec.filled(16, 0)
+    let over_err: Option<lore.Error> = try {
+        let _ = mem.get_into(put_res.address, part, mut too_small)?
+        .None
+    } catch { e => .Some(e) }
+    expect(over_err is .Some(e) && e.kind == .Oversized && e.code == 118, "mem_oversized", "expected Oversized (118)")?
+
+    let empty_buf: Vec<u8> = []
+    let empty_err: Option<lore.Error> = try {
+        let _ = mem.get_into(put_res.address, part, mut empty_buf)?
+        .None
+    } catch { e => .Some(e) }
+    expect(empty_err is .Some(e) && e.kind == .Oversized, "mem_empty_buf", "expected Oversized for empty dest")?
+
+    let oob_err: Option<lore.Error> = try {
+        let _ = mem.get(put_res.address, part, lore.ContentStore.GetOptions { offset: BIG_SIZE + 1 })?
+        .None
+    } catch { e => .Some(e) }
+    expect(oob_err is .Some(e) && e.kind == .InvalidArguments, "mem_oob", "expected InvalidArguments for past-end offset")?
+
+    let chunks: Vec<lore.ContentChunk> = []
+    mem.get_chunks(put_res.address, part) { chunk => chunks.push(chunk.clone()) }?
+    expect(!chunks.is_empty() && reassemble_chunks(chunks, BIG_SIZE) == payload, "mem_chunks", "chunk reassembly mismatch")?
+    std.sys.Stdio.write_out("     note: 4 MiB in-memory get_chunks delivered ${chunks.len()} chunk(s)\n")?
+
+    // put_file & get_file
+    let tmp_in = "$base/cs-in.bin"
+    let tmp_out = "$base/cs-out.bin"
+    std.sys.Fs.write(tmp_in, small)?
+    let pf_res = mem.put_file(tmp_in, part)?
+    mem.get_file(pf_res.address, part, tmp_out)?
+    expect(std.sys.Fs.read(tmp_out)? == small, "mem_put_get_file", "file round trip mismatch")?
+
+    // copy_content to another partition and context
+    let new_ctx: [u8; 16] = [0x9A; 16]
+    let copied = mem.copy_content(pf_res.address, part, other_part, .Some(new_ctx))?
+    expect(copied.hash == pf_res.address.hash && copied.context == new_ctx, "mem_copy", "copy_content address mismatch")?
+    expect(mem.get(copied, other_part)? == small, "mem_copy_read", "copied content read mismatch")?
+
+    // Published (resolved) content
+    let pub_key = make_content_hash(0x55)?
+    let pub_res = mem.publish(small, pub_key, part)?
+    let .Some(pub_got) = mem.get_published(pub_key, part)? else {
+        fail TestFailed { name: "mem_publish", why: "get_published returned None" }
+    }
+    expect(pub_got.address == pub_res.address && pub_got.bytes == small, "mem_publish_bytes", "published bytes mismatch")?
+    let pub_dst: Vec<u8> = Vec.filled(small.len(), 0)
+    let .Some((_, pub_n)) = mem.get_published_into(pub_key, part, mut pub_dst)? else {
+        fail TestFailed { name: "mem_publish_into", why: "get_published_into returned None" }
+    }
+    expect(pub_n == small.len() && pub_dst == small, "mem_publish_into_bytes", "published direct bytes mismatch")?
+    let pub_chunks: Vec<lore.ContentChunk> = []
+    let pub_c_addr = mem.get_published_chunks(pub_key, part) { c => pub_chunks.push(c.clone()) }?
+    expect(pub_c_addr == .Some(pub_res.address) && reassemble_chunks(pub_chunks, small.len()) == small, "mem_publish_chunks", "published chunks mismatch")?
+    let pub_file_out = "$base/cs-pub.bin"
+    let pub_f_addr = mem.get_published_file(pub_key, part, pub_file_out)?
+    expect(pub_f_addr == .Some(pub_res.address) && std.sys.Fs.read(pub_file_out)? == small, "mem_publish_file", "published file mismatch")?
+
+    // Mutable store KV & compare_and_swap
+    let mk = make_content_hash(0x71)?
+    let mv1 = make_content_hash(0x72)?
+    let mv2 = make_content_hash(0x73)?
+    expect(mem.mutable_load(mk, part, .Published)? is .None, "mut_empty", "expected absent key")?
+    mem.mutable_store(mk, .Some(mv1), part, .Published)?
+    expect(mem.mutable_load(mk, part, .Published)? == .Some(mv1), "mut_store", "mutable_load mismatch")?
+    let cas_ok = mem.compare_and_swap(mk, part, .Some(mv1), .Some(mv2), .Published)?
+    expect(cas_ok == .Swapped, "mut_cas_ok", "expected Swapped")?
+    let cas_miss = mem.compare_and_swap(mk, part, .Some(mv1), .None, .Published)?
+    expect(cas_miss == .Mismatched { current: .Some(mv2) }, "mut_cas_miss", "expected Mismatched")?
+    let listed = mem.mutable_list(.Published, .Some(part))?
+    expect(!listed.is_empty(), "mut_list", "expected published entries in mutable_list")?
+
+    // Obliterate & flush
+    let ob = mem.obliterate(pf_res.address, part)?
+    expect(ob.removed_locally && !ob.removed_from_server, "mem_obliterate", "unexpected obliteration flags")?
+    let gone_err: Option<lore.Error> = try {
+        let _ = mem.get(pf_res.address, part)?
+        .None
+    } catch { e => .Some(e) }
+    expect(gone_err is .Some(e) && e.kind == .AddressNotFound, "mem_obliterate_gone", "expected AddressNotFound after obliterate")?
+    mem.flush()?
+}
+
+priv fn check_empty_tree_commit(repo: lore.Repository, small: Vec<u8>, bid: lore.BranchId) -> lore.Revision needs { lore.Capi, lore.Sys } fails { lore.Error } {
+    let store = repo.open_store()?
+    let rev_res: Result<lore.Revision, lore.Error> = try {
+        let put = store.put(small, repo.id)?
+        let tree = store.load_empty_tree()?
+        let inner: Result<lore.Revision, lore.Error> = try {
+            let emeta = Map.new<str, lore.MetadataValue>()
+            emeta.insert("branch", .Context(bid.bytes()))
+            tree.set_metadata(emeta)?
+            let _ = tree.add([lore.Tree.NewNode.file("init.txt", .Node(lore.Tree.NodeId.root()), put.address, small.len())])?
+            tree.commit(lore.Tree.CommitOptions { message: .Some("Initial via empty tree") })?
+        }
+        lore.Tree.close_quiet(move tree)
+        inner?
+    }
+    let close_err: Option<lore.Error> = try { lore.ContentStore.close(move store)?; .None } catch { e => .Some(e) }
+    let rev = rev_res?
+    if move close_err is .Some(e) { fail e }
+    rev
+}
+
+priv fn check_storage_and_trees(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let payload = patterned_bytes(BIG_SIZE, 0x12345678)
+    let small = std.bytes.of_str("direct tree asset\n")
+    let part = make_repo_id(0x42)?
+    let other_part = make_repo_id(0x43)?
+    let range_off: u64 = 1500000
+    let range_len: u64 = 131072
+
+    // 1. In-memory ContentStore
+    let mem = lore.ContentStore.open_in_memory()?
+    let mem_err: Option<str> = try {
+        check_mem_store(mem, base, payload, small, part, other_part, range_off, range_len)?
+        .None
+    } catch {
+        lore.Error { code, message, .. } => .Some("lore error $code: $message")
+        std.sys.IoError { .. } => .Some("io error during mem store check")
+        TestFailed { name, why } => .Some("$name: $why")
+    }
+    lore.ContentStore.close_quiet(move mem)
+    if move mem_err is .Some(why) { fail TestFailed { name: "mem_store", why } }
+    pass("in-memory ContentStore: 4 MiB put/get/range/chunks/Oversized, files, copy, publish, mutable KV, obliterate")?
+
+    // 2. Empty tree commit without working directory
+    let empty_repo = make_repo(base, "repo-empty-tree")?
+    let st0 = empty_repo.status()?
+    let .Some(bid) = st0.branch_id else { fail TestFailed { name: "empty_tree_bid", why: "missing branch_id" } }
+    let erev = check_empty_tree_commit(empty_repo, small, bid)?
+    expect(erev.number == 1 && !std.sys.Fs.exists("${empty_repo.path}/init.txt")?, "empty_tree_commit", "expected rev 1 without working-tree file")?
+    expect(empty_repo.read_file("init.txt", .Some(lore.RevisionSpecifier.id(erev.id)))? == small, "empty_tree_read", "read_file on empty-tree commit mismatch")?
+    expect(empty_repo.read_file("init.txt", .Some(lore.RevisionSpecifier.latest("main")))? == small, "empty_tree_read_latest", "read_file at main@LATEST mismatch")?
+
+    // 3. Full repo-backed ContentStore + Tree edits + all 7 MetadataValue variants (including Binary/Address)
+    let repo = make_repo(base, "repo-tree")?
+    std.sys.write_text("${repo.path}/seed.txt", "seed\n")?
+    let _ = repo.stage(["seed.txt"])?
+    let r1 = repo.commit("Seed")?
+
+    let v2_bytes = std.bytes.of_str("modified via tree\n")
+    let bin_blob: Vec<u8> = [0, 1, 2, 128, 255]
+    let sample_hash: [u8; 32] = [0x5A; 32]
+    let sample_ctx: [u8; 16] = [0xA5; 16]
+    let sample_addr = lore.ContentAddress { hash: sample_hash, context: sample_ctx }
+
+    let store = repo.open_store()?
+    let put_addr_opt: Option<lore.ContentAddress> = .None
+    let tree_opt: Option<lore.Revision> = .None
+    let tree_err: Option<str> = try {
+        let big_put = store.put(payload, repo.id)?
+        put_addr_opt = .Some(big_put.address)
+        let info_put = store.put(small, repo.id)?
+        let v2_put = store.put(v2_bytes, repo.id)?
+
+        let tree = store.load_tree()?
+        let inner_err: Option<str> = try {
+            let added = tree.add([
+                lore.Tree.NewNode.directory("media", .Node(lore.Tree.NodeId.root())),
+                lore.Tree.NewNode.directory("nested", .Entry(0)),
+                lore.Tree.NewNode.file("big.bin", .Entry(0), big_put.address, payload.len()),
+                lore.Tree.NewNode.file("draft.txt", .Entry(1), info_put.address, small.len()),
+                lore.Tree.NewNode.file("drop.txt", .Entry(1), info_put.address, small.len()),
+            ])?
+            expect(added.len() == 5, "tree_add_count", "expected 5 added node IDs")?
+            tree.modify([lore.Tree.Modification { node_id: added[3], address: v2_put.address, size: v2_bytes.len() }])?
+            tree.move_nodes([lore.Tree.Move { node_id: added[3], destination_id: added[1], name: "info.txt" }])?
+            let deleted_count = tree.delete([added[4]])?
+            expect(deleted_count == 1, "tree_delete", "expected 1 deleted node")?
+
+            let tmeta = Map.new<str, lore.MetadataValue>()
+            tmeta.insert("title", .String("tree commit"))
+            tmeta.insert("count", .Number(7))
+            tmeta.insert("ok", .Bool(true))
+            tmeta.insert("blob", .Binary(bin_blob.clone()))
+            tmeta.insert("hash", .Hash(sample_hash))
+            tmeta.insert("ctx", .Context(sample_ctx))
+            tmeta.insert("addr", .Address(sample_addr))
+            tmeta.insert("temp", .String("drop me"))
+            tree.set_metadata(tmeta)?
+            let cleared = tree.clear_metadata(["temp", "missing"])?
+            expect(cleared == ["temp"], "tree_meta_clear", "expected only temp cleared")?
+            let got_blob = tree.metadata_value("blob", false)?
+            expect(got_blob == .Some(.Binary(bin_blob.clone())), "tree_meta_blob", "binary metadata round trip mismatch on tree")?
+            let got_msg_fallback = tree.metadata_value("message", true)?
+            expect(got_msg_fallback == .Some(.String("Seed")), "tree_meta_fallback", "expected fallback to loaded revision message")?
+            let committed = tree.commit(lore.Tree.CommitOptions { message: .Some("Tree rev 2") })?
+            let tinfo = tree.info()?
+            expect(tinfo.revision == .Some(committed.id) && tinfo.parents == [r1.id], "tree_info_after_commit", "tree did not advance to r2")?
+            tree_opt = .Some(committed)
+
+            let miss_path_err: Option<lore.Error> = try {
+                let _ = tree.resolve("does/not/exist.bin")?
+                .None
+            } catch { e => .Some(e) }
+            match miss_path_err {
+                .Some(e) => std.sys.Stdio.write_out("     note: tree.resolve missing path -> code ${e.code} (${e.kind}): ${e.message}\n")?
+                .None => fail TestFailed { name: "tree_resolve_missing", why: "resolve unexpectedly succeeded" }
+            }
+            expect(tree.lookup("does/not/exist.bin")? is .None, "tree_lookup_missing", "expected None from tree.lookup")?
+            .None
+        } catch {
+            lore.Error { code, message, .. } => .Some("lore error $code: $message")
+            std.sys.IoError { .. } => .Some("io error in tree block")
+            TestFailed { name, why } => .Some("$name: $why")
+        }
+        lore.Tree.close_quiet(move tree)
+        inner_err
+    } catch {
+        lore.Error { code, message, .. } => .Some("lore error $code: $message")
+    }
+    lore.ContentStore.close_quiet(move store)
+    if move tree_err is .Some(why) { fail TestFailed { name: "repo_tree", why } }
+    let .Some(big_put_addr) = put_addr_opt else { fail TestFailed { name: "repo_tree", why: "missing big_put_addr" } }
+    let .Some(r2) = tree_opt else { fail TestFailed { name: "repo_tree", why: "missing committed r2" } }
+
+    // Working directory must NOT contain tree-committed files!
+    expect(!std.sys.Fs.exists("${repo.path}/media/big.bin")?, "tree_no_checkout", "big.bin leaked into working tree")?
+
+    // Verify all 7 metadata values (including Binary & Address) persisted on immutable revision r2!
+    let r2_meta = repo.revision_metadata(.Some(lore.RevisionSpecifier.id(r2.id)))?
+    expect(r2_meta.lookup("blob") == .Some(.Binary(bin_blob.clone())), "r2_meta_blob", "Binary metadata missing on r2")?
+    expect(r2_meta.lookup("addr") == .Some(.Address(sample_addr)), "r2_meta_addr", "Address metadata missing on r2")?
+    expect(r2_meta.lookup("hash") == .Some(.Hash(sample_hash)), "r2_meta_hash", "Hash metadata missing on r2")?
+    expect(r2_meta.lookup("ctx") == .Some(.Context(sample_ctx)), "r2_meta_ctx", "Context metadata missing on r2")?
+    expect(r2_meta.lookup("count") == .Some(.Number(7)), "r2_meta_count", "Number metadata missing on r2")?
+    expect(r2_meta.lookup("ok") == .Some(.Bool(true)), "r2_meta_ok", "Bool metadata missing on r2")?
+
+    // Confirm Slice 4 text setters still reject Binary and Address with NotSupported (9).
+    let bin_only = Map.new<str, lore.MetadataValue>()
+    bin_only.insert("raw", .Binary(bin_blob))
+    let rev_reject: Option<lore.Error> = try {
+        repo.set_revision_metadata(bin_only)?
+        .None
+    } catch { e => .Some(e) }
+    expect(rev_reject is .Some(e) && e.kind == .NotSupported && e.code == 9, "slice4_rev_reject", "expected NotSupported on text revision setter")?
+    let file_reject: Option<lore.Error> = try {
+        repo.set_file_metadata(["seed.txt"], bin_only)?
+        .None
+    } catch { e => .Some(e) }
+    expect(file_reject is .Some(e) && e.kind == .NotSupported && e.code == 9, "slice4_file_reject", "expected NotSupported on text file setter")?
+
+    // Walk r2 tree without checkout: full, subtree, files-only, max_depth=1, single node lookup
+    let full_entries = repo.list_tree(.Some(lore.RevisionSpecifier.id(r2.id)))?
+    let paths: Vec<str> = []
+    for e in full_entries { paths.push(e.path.clone()) }
+    expect(paths == ["media", "media/big.bin", "media/nested", "media/nested/info.txt", "seed.txt"], "tree_walk_full", "unexpected full walk order")?
+    let sub_entries = repo.list_tree(.Some(lore.RevisionSpecifier.id(r2.id)), "media/nested", lore.Tree.WalkOptions { include_directories: false })?
+    expect(sub_entries.len() == 1 && sub_entries[0].path == "media/nested/info.txt", "tree_walk_sub", "unexpected subtree walk")?
+    let shallow = repo.list_tree(.Some(lore.RevisionSpecifier.id(r2.id)), "", lore.Tree.WalkOptions { max_depth: 1 })?
+    expect(shallow.len() == 2 && shallow[0].path == "media" && shallow[1].path == "seed.txt", "tree_walk_depth", "unexpected max_depth walk")?
+    let .Some(big_node) = repo.tree_node("media/big.bin", .Some(lore.RevisionSpecifier.id(r2.id)))? else {
+        fail TestFailed { name: "tree_node_big", why: "missing media/big.bin node" }
+    }
+    expect(big_node.size == BIG_SIZE && big_node.address is .Some(_), "tree_node_fields", "unexpected big.bin node")?
+
+    // Direct reads by path at revision and by address, plus Repository+Contents helpers
+    let r2_spec = lore.RevisionSpecifier.id(r2.id)
+    expect(repo.read_file("media/big.bin", .Some(r2_spec.clone()))? == payload, "repo_read_file", "read_file 4 MiB mismatch")?
+    expect(repo.read_file("media/nested/info.txt", .Some(r2_spec.clone()))? == v2_bytes, "repo_read_info", "info.txt mismatch")?
+    let tail_len = BIG_SIZE - range_off
+    let rbuf: Vec<u8> = Vec.filled(tail_len, 0)
+    let rn = repo.read_file_into("media/big.bin", mut rbuf, range_off, .Some(r2_spec.clone()))?
+    expect(rn == tail_len && rbuf.view_of() == payload[range_off..BIG_SIZE], "repo_read_file_into", "read_file_into mismatch")?
+    let rsmall: Vec<u8> = Vec.filled(range_len, 0)
+    let rover: Option<lore.Error> = try {
+        let _ = repo.read_file_into("media/big.bin", mut rsmall, range_off, .Some(r2_spec.clone()))?
+        .None
+    } catch { e => .Some(e) }
+    expect(rover is .Some(e) && e.kind == .Oversized && e.code == 118, "repo_read_file_into_oversized", "expected Oversized (118)")?
+    let rchunks: Vec<lore.ContentChunk> = []
+    repo.read_file_chunks("media/big.bin", .Some(r2_spec.clone())) { c => rchunks.push(c.clone()) }?
+    expect(reassemble_chunks(rchunks, BIG_SIZE) == payload, "repo_read_file_chunks", "read_file_chunks mismatch")?
+    let .Some(big_addr) = big_node.address else { fail TestFailed { name: "big_addr", why: "missing address" } }
+    expect(repo.read_content(big_addr, lore.ByteRange { offset: range_off, length: range_len })? == payload[range_off..range_off + range_len].to_vec(), "repo_read_content", "read_content range mismatch")?
+
+    let out_write = "$base/written-big.bin"
+    repo.write_contents("media/big.bin", out_write, .Some(r2_spec))?
+    expect(std.sys.Fs.read(out_write)? == payload, "repo_write_contents", "write_contents mismatch")?
+    let hashes = repo.content_hashes(["${repo.path}/seed.txt"])?
+    expect(hashes.len() == 1 && hashes[0].size == 5, "repo_content_hashes", "content_hashes mismatch")?
+    // Tree assigns a fresh file_id context on add; stored_content_at matches by hash across
+    // contexts, whereas obliterate_at requires the exact stored (hash, context) address.
+    let .Some(dumped) = repo.stored_content_at(big_addr)? else { fail TestFailed { name: "repo_stored_content", why: "missing dump" } }
+    expect(dumped.size == BIG_SIZE, "repo_stored_size", "stored_content_at size mismatch")?
+    let ob_node_err: Option<lore.Error> = try {
+        let _ = repo.obliterate_at(big_addr)?
+        .None
+    } catch { e => .Some(e) }
+    std.sys.Stdio.write_out("     note: obliterate_at(tree node address) vs stored address -> same=${big_addr == big_put_addr}, node_err=${ob_node_err.is_some()}\n")?
+    let ob_res = repo.obliterate_at(big_put_addr)?
+    expect(ob_res.fragment_count >= 1, "repo_obliterate_at", "expected obliterated fragments")?
+
+    // Probe Tree.commit with identity: .None (does Lore 0.16.0 populate created-by?)
+    let no_id = make_repo(base, "repo-tree-noid", .None)?
+    let nst = no_id.status()?
+    let .Some(nbid) = nst.branch_id else { fail TestFailed { name: "noid_bid", why: "missing branch_id" } }
+    let nrev = check_empty_tree_commit(no_id, small, nbid)?
+    let ncreator = nrev.creator() ?? "<none>"
+    std.sys.Stdio.write_out("     note: Tree.commit with identity: .None -> created-by=$ncreator\n")?
+
+    pass("offline ContentStore, empty/repo Trees, 7-variant metadata (Binary/Address), walk, and 4 MiB direct reads")?
+}
+
+priv fn check_remote_store_fetch(rstore: lore.ContentStore, big_addr: lore.ContentAddress, partition: lore.RepositoryId, payload: Vec<u8>) needs { lore.Capi, lore.Sys } fails {
+    lore.Error, TestFailed
+} {
+    let remote_whole = rstore.get(big_addr, partition)?
+    expect(remote_whole == payload, "s5_remote_get", "remote ContentStore.get 4 MiB mismatch")?
+    let remote_off: u64 = 2000000
+    let remote_len: u64 = 65536
+    let remote_range: Vec<u8> = Vec.filled(remote_len, 0)
+    let rn = rstore.get_into(big_addr, partition, mut remote_range, lore.ContentStore.GetOptions { offset: remote_off, length: remote_len })?
+    expect(rn == remote_len && remote_range.view_of() == payload[remote_off..remote_off + remote_len], "s5_remote_range", "remote range mismatch")?
+    let rchunks: Vec<lore.ContentChunk> = []
+    rstore.get_chunks(big_addr, partition) { c => rchunks.push(c.clone()) }?
+    expect(!rchunks.is_empty() && reassemble_chunks(rchunks, BIG_SIZE) == payload, "s5_remote_chunks", "remote chunks mismatch")?
+}
+
+/// Loopback server proof for Slice 5:
+/// 4 MiB patterned binary written through ContentStore + Tree, committed without a working tree,
+/// pushed to loreserver, cloned, walked without checkout, and read back byte-identical through
+/// direct content access (including remote fetch from a clone still on main@1).
+priv fn check_server_storage_and_trees(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let url = "$remote/slice5-media"
+    let cfg = lore.Repository.Config { identity: .Some(WHO), offline: false }
+    std.sys.Fs.make_dir_all("$base/s5-writer")?
+    let writer = lore.Repository.create("$base/s5-writer", lore.Repository.CreateOptions {
+        name: url.clone()
+        config: cfg.clone()
+    })?
+    std.sys.write_text("${writer.path}/seed.txt", "seed v1\n")?
+    let _ = writer.stage(["seed.txt"])?
+    let r1 = writer.commit("Seed v1")?
+    let _ = writer.push()?
+
+    let payload = patterned_bytes(BIG_SIZE, 0xCAFEBABE)
+    let note = std.bytes.of_str("nested asset metadata\n")
+    let bin_meta: Vec<u8> = [0x00, 0x7F, 0x80, 0xFE, 0xFF]
+
+    let wstore = writer.open_store()?
+    let big_addr_opt: Option<lore.ContentAddress> = .None
+    let r2_opt: Option<lore.Revision> = .None
+    let werr: Option<str> = try {
+        let big_put = wstore.put(payload, writer.id)?
+        let note_put = wstore.put(note, writer.id)?
+        big_addr_opt = .Some(big_put.address)
+        let wtree = wstore.load_tree()?
+        let terr: Option<str> = try {
+            let _ = wtree.add([
+                lore.Tree.NewNode.directory("media", .Node(lore.Tree.NodeId.root())),
+                lore.Tree.NewNode.directory("nested", .Entry(0)),
+                lore.Tree.NewNode.file("big.bin", .Entry(0), big_put.address, payload.len()),
+                lore.Tree.NewNode.file("info.txt", .Entry(1), note_put.address, note.len()),
+            ])?
+            let meta = Map.new<str, lore.MetadataValue>()
+            meta.insert("blob", .Binary(bin_meta.clone()))
+            meta.insert("asset", .Address(big_put.address))
+            wtree.set_metadata(meta)?
+            r2_opt = .Some(wtree.commit(lore.Tree.CommitOptions { message: .Some("Direct 4 MiB tree commit") })?)
+            .None
+        } catch {
+            lore.Error { code, message, .. } => .Some("lore error $code: $message")
+        }
+        lore.Tree.close_quiet(move wtree)
+        terr
+    } catch {
+        lore.Error { code, message, .. } => .Some("lore error $code: $message")
+    }
+    lore.ContentStore.close_quiet(move wstore)
+    if move werr is .Some(why) { fail TestFailed { name: "s5_writer", why } }
+    let .Some(big_addr) = big_addr_opt else { fail TestFailed { name: "s5_writer", why: "missing big_addr" } }
+    let .Some(r2) = r2_opt else { fail TestFailed { name: "s5_writer", why: "missing r2" } }
+    expect(!std.sys.Fs.exists("${writer.path}/media/big.bin")?, "s5_writer_no_checkout", "writer working tree unexpectedly received big.bin")?
+
+    // Lore keeps the working copy at main@1 after a direct Tree.commit().
+    // Record what push() does before sync, then sync to main@2 and push.
+    let pre_push = writer.push()?
+    std.sys.Stdio.write_out("     note: push after Tree.commit before sync -> already_pushed=${pre_push.was_already_pushed}, rev_matches_r1=${pre_push.revision == .Some(r1.id)}, rev_matches_r2=${pre_push.revision == .Some(r2.id)}\n")?
+    if pre_push.revision != .Some(r2.id) {
+        let synced_w = writer.sync(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.id(r2.id)) })?
+        expect(synced_w.revision == .Some(r2.id), "s5_writer_sync", "writer sync to direct tree commit failed")?
+        let pushed = writer.push()?
+        expect(pushed.revision == .Some(r2.id), "s5_push", "push after sync did not send direct tree commit main@2")?
+    }
+
+    // Clone at main@1: working tree has only seed.txt, NOT media/big.bin.
+    let reader_v1 = lore.Repository.clone_from(url, "$base/s5-reader-v1", lore.Repository.CloneOptions {
+        revision: .Some(lore.RevisionSpecifier.number(1, "main"))
+        config: cfg.clone()
+    })?
+    expect(!std.sys.Fs.exists("${reader_v1.path}/media/big.bin")?, "s5_v1_clean", "reader_v1 should not have big.bin")?
+
+    // Fetch 4 MiB directly from loreserver by address on reader_v1's remote-backed ContentStore.
+    let rstore = reader_v1.open_store(lore.ContentStore.OpenOptions { remote: .Some(remote.clone()) })?
+    let rerr: Option<str> = try {
+        check_remote_store_fetch(rstore, big_addr, writer.id, payload)?
+        .None
+    } catch {
+        lore.Error { code, message, .. } => .Some("lore error $code: $message")
+        TestFailed { name, why } => .Some("$name: $why")
+    }
+    lore.ContentStore.close_quiet(move rstore)
+    if move rerr is .Some(why) { fail TestFailed { name: "s5_remote_fetch", why } }
+
+    // Fresh clone at main@2: inspect tree for main@1 AND main@2 without checking out main@1,
+    // verify Binary/Address revision metadata survived push + clone, and read 4 MiB back via direct path.
+    let clone_v2 = lore.Repository.clone_from(url, "$base/s5-clone-v2", lore.Repository.CloneOptions {
+        revision: .Some(lore.RevisionSpecifier.id(r2.id))
+        config: cfg.clone()
+    })?
+    let v2_entries = clone_v2.list_tree(.Some(lore.RevisionSpecifier.id(r2.id)))?
+    let v2_paths: Vec<str> = []
+    for e in v2_entries { v2_paths.push(e.path.clone()) }
+    expect(v2_paths == ["media", "media/big.bin", "media/nested", "media/nested/info.txt", "seed.txt"], "s5_walk_v2", "walking main@2 on clone failed")?
+
+    // Probe walking main@1 from a clone of main@2 with a local-only store vs remote-backed store.
+    let local_v1_err: Option<lore.Error> = try {
+        let _ = clone_v2.list_tree(.Some(lore.RevisionSpecifier.id(r1.id)))?
+        .None
+    } catch { e => .Some(e) }
+    match local_v1_err {
+        .Some(e) => std.sys.Stdio.write_out("     note: clone_v2 local list_tree(main@1) -> code ${e.code} (${e.kind}): ${e.message}\n")?
+        .None => std.sys.Stdio.write_out("     note: clone_v2 local list_tree(main@1) succeeded\n")?
+    }
+    let v1_store = clone_v2.open_store(lore.ContentStore.OpenOptions { remote: .Some(remote.clone()) })?
+    let v1_remote_entries: Option<Vec<lore.Tree.Entry>> = .None
+    let v1_remote_err: Option<str> = try {
+        let t1 = v1_store.load_tree(.Some(lore.RevisionSpecifier.id(r1.id)))?
+        let r1_res: Result<Vec<lore.Tree.Entry>, lore.Error> = try {
+            t1.list()?
+        }
+        lore.Tree.close_quiet(move t1)
+        v1_remote_entries = .Some(r1_res?)
+        .None
+    } catch {
+        lore.Error { code, message, .. } => .Some("lore error $code: $message")
+    }
+    lore.ContentStore.close_quiet(move v1_store)
+    match v1_remote_entries {
+        .Some(entries) => {
+            let ok = entries.len() == 1 && entries[0].path == "seed.txt"
+            std.sys.Stdio.write_out("     note: clone_v2 remote list_tree(main@1) -> len=${entries.len()} ok=$ok\n")?
+        }
+        .None => {
+            let why = v1_remote_err ?? "unknown"
+            std.sys.Stdio.write_out("     note: clone_v2 remote list_tree(main@1) err -> $why\n")?
+        }
+    }
+
+    let cmeta = clone_v2.revision_metadata(.Some(lore.RevisionSpecifier.id(r2.id)))?
+    expect(cmeta.lookup("blob") == .Some(.Binary(bin_meta)), "s5_clone_blob", "Binary metadata lost across push/clone")?
+    expect(cmeta.lookup("asset") == .Some(.Address(big_addr)), "s5_clone_addr", "Address metadata lost across push/clone")?
+
+    let disk_exists = std.sys.Fs.exists("${clone_v2.path}/media/big.bin")?
+    let disk_len: u64 = if disk_exists { std.sys.Fs.read("${clone_v2.path}/media/big.bin")?.len() } else { 0 }
+    let dump_node = clone_v2.stored_content("media/big.bin")?
+    let dump_put = clone_v2.stored_content_at(big_addr)?
+    let node_psz: u32 = match dump_node { .Some(d) => d.payload_size, .None => 0 }
+    let put_psz: u32 = match dump_put { .Some(d) => d.payload_size, .None => 0 }
+    std.sys.Stdio.write_out("     note: clone_v2 big.bin disk_exists=$disk_exists disk_len=$disk_len dump_node=${dump_node.is_some()}(payload=$node_psz) dump_put=${dump_put.is_some()}(payload=$put_psz)\n")?
+
+    let local_read_opt: Option<Vec<u8>> = .None
+    let local_read_err: Option<lore.Error> = try {
+        local_read_opt = .Some(clone_v2.read_file("media/big.bin", .Some(lore.RevisionSpecifier.id(r2.id)))?)
+        .None
+    } catch { e => .Some(e) }
+    match local_read_opt {
+        .Some(back) => {
+            expect(back == payload, "s5_clone_read_file", "clone read_file 4 MiB mismatch")?
+            std.sys.Stdio.write_out("     note: clone_v2 local read_file(big.bin) succeeded\n")?
+        }
+        .None => match local_read_err {
+            .Some(e) => std.sys.Stdio.write_out("     note: clone_v2 local read_file(big.bin) -> code ${e.code} (${e.kind}): ${e.message}\n")?
+            .None => ()
+        }
+    }
+
+    // Read media/big.bin directly via remote-backed ContentStore + Tree on clone_v2.
+    let c2_store = clone_v2.open_store(lore.ContentStore.OpenOptions { remote: .Some(remote.clone()) })?
+    let c2_chunks: Vec<lore.ContentChunk> = []
+    let c2_err: Option<str> = try {
+        let c2_tree = c2_store.load_tree(.Some(lore.RevisionSpecifier.id(r2.id)))?
+        let c2_node_opt: Option<lore.Tree.Node> = .None
+        let c2_terr: Option<str> = try {
+            c2_node_opt = c2_tree.lookup("media/big.bin")?
+            .None
+        } catch {
+            lore.Error { code, message, .. } => .Some("lore error $code: $message")
+        }
+        lore.Tree.close_quiet(move c2_tree)
+        if move c2_terr is .Some(why) { fail TestFailed { name: "s5_c2_lookup", why } }
+        let .Some(c2_node) = c2_node_opt else { fail TestFailed { name: "s5_c2_lookup", why: "missing media/big.bin" } }
+        let .Some(c2_addr) = c2_node.address else { fail TestFailed { name: "s5_c2_lookup", why: "missing address" } }
+        let back = c2_store.get(c2_addr, clone_v2.id)?
+        expect(back == payload, "s5_clone_read_file", "clone remote get 4 MiB mismatch")?
+        let c2_info_tree = c2_store.load_tree(.Some(lore.RevisionSpecifier.id(r2.id)))?
+        let c2_info_node_opt: Option<lore.Tree.Node> = .None
+        let c2_ierr: Option<str> = try {
+            c2_info_node_opt = c2_info_tree.lookup("media/nested/info.txt")?
+            .None
+        } catch {
+            lore.Error { code, message, .. } => .Some("lore error $code: $message")
+        }
+        lore.Tree.close_quiet(move c2_info_tree)
+        if move c2_ierr is .Some(why) { fail TestFailed { name: "s5_c2_info_lookup", why } }
+        let .Some(c2_info_node) = c2_info_node_opt else { fail TestFailed { name: "s5_c2_info_lookup", why: "missing media/nested/info.txt" } }
+        let .Some(c2_info_addr) = c2_info_node.address else { fail TestFailed { name: "s5_c2_info_lookup", why: "missing info address" } }
+        let c2_info = c2_store.get(c2_info_addr, clone_v2.id)?
+        expect(c2_info == note, "s5_clone_read_info", "clone nested info.txt mismatch")?
+        c2_store.get_chunks(c2_addr, clone_v2.id) { c => c2_chunks.push(c.clone()) }?
+        expect(reassemble_chunks(c2_chunks, BIG_SIZE) == payload, "s5_clone_chunks", "clone get_chunks mismatch")?
+        .None
+    } catch {
+        lore.Error { code, message, .. } => .Some("lore error $code: $message")
+        TestFailed { name, why } => .Some("$name: $why")
+    }
+    lore.ContentStore.close_quiet(move c2_store)
+    if move c2_err is .Some(why) { fail TestFailed { name: "s5_clone_remote_read", why } }
+
+    // Verify working tree on clone_v2 stayed at main@2 after walking main@1.
+    expect(clone_v2.status()?.revision == .Some(r2.id), "s5_no_checkout_status", "walking main@1 changed checked-out revision")?
+    pass("server Slice 5: 4 MiB direct put -> tree commit -> push -> clone -> tree walk (no checkout) & byte-identical direct read (${c2_chunks.len()} chunks)")?
+}

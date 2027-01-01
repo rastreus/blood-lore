@@ -1,0 +1,1140 @@
+/// In-memory revision tree handles for reading, walking, editing, and committing without a
+/// working directory.
+///
+/// `Tree` is a `linear struct`: consume it with `Tree.close` or `Tree.close_quiet`.
+namespace lore
+
+priv const TREE_INVALID_NODE: u32 = 0xFFFF_FFFF
+priv const TREE_RESERVED_MODE_MASK: u16 = 0xE000
+
+/// Identifier of a node within a single loaded `Tree`.
+@derive(Copy, Eq, std.Hash, Show)
+pub struct Tree.NodeId {
+    pub raw: u32
+}
+
+pub fn Tree.NodeId.root() -> Tree.NodeId {
+    Tree.NodeId { raw: 0 }
+}
+
+/// Staged mutation carried by a node inside a loaded `Tree`.
+@derive(Copy, Eq)
+pub enum Tree.StagedAction {
+    Unchanged,
+    Add,
+    Modify,
+    Delete,
+    Move,
+    Copy,
+    Other { code: u32 },
+}
+
+pub fn Tree.StagedAction.from_raw(raw: u32) -> Tree.StagedAction {
+    match raw {
+        LORE_NODE_STAGED_ACTION_NONE => .Unchanged
+        LORE_NODE_STAGED_ACTION_ADD => .Add
+        LORE_NODE_STAGED_ACTION_MODIFY => .Modify
+        LORE_NODE_STAGED_ACTION_DELETE => .Delete
+        LORE_NODE_STAGED_ACTION_MOVE => .Move
+        LORE_NODE_STAGED_ACTION_COPY => .Copy
+        other => .Other { code: other }
+    }
+}
+
+impl std.Show for Tree.StagedAction {
+    fn show(action: Tree.StagedAction, mut s: str) {
+        match action {
+            .Unchanged => s.push("unchanged")
+            .Add => s.push("add")
+            .Modify => s.push("modify")
+            .Delete => s.push("delete")
+            .Move => s.push("move")
+            .Copy => s.push("copy")
+            .Other { code } => s.push("action $code")
+        }
+    }
+}
+
+/// A file, directory, or symbolic link node inside a loaded `Tree`.
+@derive(Eq)
+pub struct Tree.Node {
+    pub id: Tree.NodeId
+    pub name: str
+    pub parent_id: Tree.NodeId
+    pub kind: Option<NodeKind>
+    pub staged_action: Tree.StagedAction
+    pub mode: u16
+    pub size: u64
+    pub address: Option<ContentAddress>
+    pub file_id: Option<[u8; 16]>
+    pub repository_id: Option<RepositoryId>
+    pub revision: Option<RevisionId>
+}
+
+/// An entry emitted by `Tree.walk` / `Tree.list` with its normalized tree path and depth.
+@derive(Eq)
+pub struct Tree.Entry {
+    pub path: str
+    pub node: Tree.Node
+    pub depth: u64
+}
+
+/// Options controlling `Tree.walk`, `Tree.list`, `Repository.walk_tree`, and `Repository.list_tree`.
+@derive(Copy, Eq)
+pub struct Tree.WalkOptions {
+    pub include_directories: bool = true
+    pub include_deleted: bool = false
+    /// Maximum depth to visit below the walk root (`0` means unlimited; direct children are depth `0`).
+    pub max_depth: u64 = 0
+}
+
+/// Result of resolving a path inside a `Tree`.
+@derive(Copy, Eq)
+pub struct Tree.ResolvedPath {
+    pub node_id: Tree.NodeId
+    pub repository_id: Option<RepositoryId>
+    pub revision: Option<RevisionId>
+}
+
+/// Metadata summary of the revision held by a `Tree`.
+@derive(Eq)
+pub struct Tree.Info {
+    pub repository_id: Option<RepositoryId>
+    pub revision: Option<RevisionId>
+    pub parents: Vec<RevisionId>
+    pub created_ms: Option<u64>
+    pub creator: Option<str>
+    pub metadata_count: u32
+}
+
+/// Parent reference for a new node in `Tree.add`.
+@derive(Copy, Eq)
+pub enum Tree.Parent {
+    /// An existing directory node in the tree.
+    Node(Tree.NodeId),
+    /// A directory created by an earlier entry in the same `Tree.add` batch (0-based index).
+    Entry(u64),
+}
+
+/// A directory or file to add via `Tree.add`.
+@derive(Eq)
+pub struct Tree.NewNode {
+    pub parent: Tree.Parent
+    pub name: str
+    pub kind: NodeKind
+    pub mode: u16 = 0
+    pub size: u64 = 0
+    pub address: Option<ContentAddress> = .None
+}
+
+pub fn Tree.NewNode.directory(name: str, parent: Tree.Parent) -> Tree.NewNode {
+    Tree.NewNode { parent, name: name.clone(), kind: .Directory, mode: 0, size: 0, address: .None }
+}
+
+pub fn Tree.NewNode.file(name: str, parent: Tree.Parent, address: ContentAddress, size: u64, mode: u16 = 0) -> Tree.NewNode {
+    Tree.NewNode { parent, name: name.clone(), kind: .File, mode, size, address: .Some(address) }
+}
+
+/// Replacement content for an existing file node in `Tree.modify`.
+@derive(Copy, Eq)
+pub struct Tree.Modification {
+    pub node_id: Tree.NodeId
+    pub address: ContentAddress
+    pub size: u64
+    pub mode: u16 = 0
+}
+
+/// A move or rename operation in `Tree.move_nodes`.
+@derive(Eq)
+pub struct Tree.Move {
+    pub node_id: Tree.NodeId
+    pub destination_id: Tree.NodeId
+    pub name: str
+}
+
+/// Options for `Tree.commit`.
+@derive(Eq)
+pub struct Tree.CommitOptions {
+    pub message: Option<str> = .None
+    pub remote_write: bool = false
+    pub second_parent: Option<RevisionId> = .None
+}
+
+/// An open in-memory revision tree handle.
+///
+/// Linear: must be closed via `Tree.close` or `Tree.close_quiet`.
+pub linear struct Tree {
+    priv handle_id: u64
+    pub repository: Repository
+}
+
+priv fn tree_c_handle(tree: Tree) -> RevisionTree {
+    RevisionTree { handle_id: tree.handle_id }
+}
+
+priv fn check_tree_mode(mode: u16) fails { Error } {
+    if (mode & TREE_RESERVED_MODE_MASK) != 0 {
+        fail invalid_arguments("mode bits 13..15 are reserved by Lore (got $mode)")
+    }
+}
+
+priv fn decode_tree_resolved_path(ev: Event) -> Option<Tree.ResolvedPath> {
+    if ev.tag != LORE_EVENT_REVISION_TREE_RESOLVE_PATH_COMPLETE || ev.data.len() < 64 {
+        return .None
+    }
+    .Some(Tree.ResolvedPath {
+        node_id: Tree.NodeId { raw: std.bytes.load_u32_le(ev.data, 8) }
+        repository_id: repo_id_from_slice(ev.data[12..28])
+        revision: revision_id_from_slice(ev.data[28..60])
+    })
+}
+
+priv fn decode_tree_child(ev: Event, repo_id: Option<RepositoryId>, rev_id: Option<RevisionId>) -> Option<Tree.Node> {
+    if ev.tag != LORE_EVENT_REVISION_TREE_CHILD || ev.data.len() < 108 {
+        return .None
+    }
+    .Some(Tree.Node {
+        id: Tree.NodeId { raw: std.bytes.load_u32_le(ev.data, 8) }
+        name: event_text(ev, 0)
+        parent_id: Tree.NodeId { raw: std.bytes.load_u32_le(ev.data, 32) }
+        kind: NodeKind.from_raw(std.bytes.load_u32_le(ev.data, 36))
+        staged_action: Tree.StagedAction.from_raw(std.bytes.load_u32_le(ev.data, 40))
+        mode: std.bytes.load_u16_le(ev.data, 44)
+        size: std.bytes.load_u64_le(ev.data, 48)
+        address: address_from_slice(ev.data[56..104])
+        file_id: .None
+        repository_id: repo_id
+        revision: rev_id
+    })
+}
+
+priv fn decode_tree_node_info(ev: Event) -> Option<Tree.Node> {
+    if ev.tag != LORE_EVENT_REVISION_TREE_NODE_INFO || ev.data.len() < 172 {
+        return .None
+    }
+    let fid_slice = ev.data[152..168]
+    let file_id: Option<[u8; 16]> = if is_all_zero(fid_slice) { .None } else { .Some(copy_16(fid_slice)) }
+    .Some(Tree.Node {
+        id: Tree.NodeId { raw: std.bytes.load_u32_le(ev.data, 8) }
+        name: event_text(ev, 0)
+        parent_id: Tree.NodeId { raw: std.bytes.load_u32_le(ev.data, 80) }
+        kind: NodeKind.from_raw(std.bytes.load_u32_le(ev.data, 84))
+        staged_action: Tree.StagedAction.from_raw(std.bytes.load_u32_le(ev.data, 88))
+        mode: std.bytes.load_u16_le(ev.data, 92)
+        size: std.bytes.load_u64_le(ev.data, 96)
+        address: address_from_slice(ev.data[104..152])
+        file_id
+        repository_id: repo_id_from_slice(ev.data[12..28])
+        revision: revision_id_from_slice(ev.data[28..60])
+    })
+}
+
+priv fn decode_tree_info(ev: Event) -> Option<Tree.Info> {
+    if ev.tag != LORE_EVENT_REVISION_TREE_INFO || ev.data.len() < 152 {
+        return .None
+    }
+    let parents: Vec<RevisionId> = []
+    if revision_id_from_slice(ev.data[56..88]) is .Some(p0) { parents.push(p0) }
+    if revision_id_from_slice(ev.data[88..120]) is .Some(p1) { parents.push(p1) }
+    let ts = std.bytes.load_i64_le(ev.data, 120)
+    let created_ms: Option<u64> = if ts > 0 { .Some(ts.to_u64()) } else { .None }
+    .Some(Tree.Info {
+        repository_id: repo_id_from_slice(ev.data[8..24])
+        revision: revision_id_from_slice(ev.data[24..56])
+        parents
+        created_ms
+        creator: non_empty(event_text(ev, 0))
+        metadata_count: std.bytes.load_u32_le(ev.data, 144)
+    })
+}
+
+priv fn decode_tree_metadata_get(ev: Event) -> Option<(u64, str, i32, Option<MetadataValue>)> {
+    if ev.tag != LORE_EVENT_REVISION_TREE_METADATA_GET_COMPLETE || ev.data.len() < 84 {
+        return .None
+    }
+    let entry_id = std.bytes.load_u64_le(ev.data, 0)
+    let key = event_text(ev, 0)
+    let value_tag = std.bytes.load_u32_le(ev.data, 24)
+    let code = std.bytes.load_i32_le(ev.data, 80)
+    let blob: Option<Vec<u8>> = if ev.blobs.len() > 0 { .Some(ev.blobs[0].clone()) } else { .None }
+    let value: Option<MetadataValue> = if code == 0 {
+        decode_metadata_value(value_tag, ev.data[32..80], event_text(ev, 1), move blob)
+    } else {
+        .None
+    }
+    .Some((entry_id, key, code, move value))
+}
+
+priv fn decode_tree_commit_complete(ev: Event) -> Option<(Option<RevisionId>, Option<RevisionId>, i32)> {
+    if ev.tag != LORE_EVENT_REVISION_TREE_COMMIT_COMPLETE || ev.data.len() < 76 {
+        return .None
+    }
+    let rev = revision_id_from_slice(ev.data[8..40])
+    let new_tip = revision_id_from_slice(ev.data[40..72])
+    let code = std.bytes.load_i32_le(ev.data, 72)
+    .Some((rev, new_tip, code))
+}
+
+priv fn pack_metadata_value(value: MetadataValue, text_value: Text, binary_ptr: u64, binary_len: u64) -> Metadata {
+    let payload: [u64; 6] = [0; 6]
+    let tag: u32 = match value {
+        .String(_) => {
+            payload[0] = text_value.at
+            payload[1] = text_value.len
+            LORE_METADATA_TYPE_STRING
+        }
+        .Number(n) => {
+            payload[0] = n
+            LORE_METADATA_TYPE_NUMERIC
+        }
+        .Bool(b) => {
+            payload[0] = if b { 1 } else { 0 }
+            LORE_METADATA_TYPE_BOOLEAN
+        }
+        .Binary(_) => {
+            payload[0] = binary_ptr
+            payload[1] = binary_len
+            LORE_METADATA_TYPE_BINARY
+        }
+        .Hash(h) => {
+            for i in 0..4 {
+                payload[i] = std.bytes.load_u64_le(h, i * 8)
+            }
+            LORE_METADATA_TYPE_HASH
+        }
+        .Context(c) => {
+            payload[0] = std.bytes.load_u64_le(c, 0)
+            payload[1] = std.bytes.load_u64_le(c, 8)
+            LORE_METADATA_TYPE_CONTEXT
+        }
+        .Address(addr) => {
+            for i in 0..4 {
+                payload[i] = std.bytes.load_u64_le(addr.hash, i * 8)
+            }
+            payload[4] = std.bytes.load_u64_le(addr.context, 0)
+            payload[5] = std.bytes.load_u64_le(addr.context, 8)
+            LORE_METADATA_TYPE_ADDRESS
+        }
+    }
+    Metadata { tag, payload, ..Metadata {} }
+}
+
+priv fn load_tree_from_store_handle(repo: Repository, store_id: u64, revision_id: Option<RevisionId>) -> Tree needs { Capi, Sys } fails { Error } {
+    let rev_hash = match revision_id {
+        .Some(id) => to_c_hash(id.bytes())
+        .None => Hash {}
+    }
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RevisionTreeLoadArgs {
+            store: Store { handle_id: store_id }
+            repository: to_c_partition(repo.id)
+            revision_hash: rev_hash
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_load_async(g, args, move p.callback())
+        move p
+    }
+    let handle_id: Option<u64> = .None
+    Pump.each(move pump) { ev =>
+        if ev.tag == LORE_EVENT_REVISION_TREE_LOADED && ev.data.len() >= 8 {
+            handle_id = .Some(std.bytes.load_u64_le(ev.data, 0))
+        }
+    }?
+    match handle_id {
+        .Some(id) if id != 0 => Tree { handle_id: id, repository: repo.clone() }
+        _ => fail internal_error("revision tree load did not report a handle id")
+    }
+}
+
+/// Loads the revision tree for `revision` (or the current revision when `.None`).
+/// Opens a temporary store handle, loads the tree, and closes the store handle immediately;
+/// the tree retains Lore's store claim until `Tree.close`.
+pub fn Repository.load_tree(repo: Repository, revision: Option<RevisionSpecifier> = .None) -> Tree needs { Capi, Sys } fails { Error } {
+    let rev = repo.revision(revision ?? RevisionSpecifier { raw: "" })?
+    let store = repo.open_store()?
+    let tree_res: Result<Tree, Error> = try {
+        load_tree_from_store_handle(repo, store.handle_id, .Some(rev.id))?
+    }
+    match move tree_res {
+        .Ok(tree) => {
+            let close_res: Result<(), Error> = try { ContentStore.close(move store)? }
+            match close_res {
+                .Ok(()) => tree
+                .Err(err) => {
+                    Tree.close_quiet(move tree)
+                    fail err
+                }
+            }
+        }
+        .Err(err) => {
+            ContentStore.close_quiet(move store)
+            fail err
+        }
+    }
+}
+
+/// Loads an empty revision tree suitable for building an initial commit without a working directory.
+pub fn Repository.load_empty_tree(repo: Repository) -> Tree needs { Capi, Sys } fails { Error } {
+    let store = repo.open_store()?
+    let tree_res: Result<Tree, Error> = try {
+        load_tree_from_store_handle(repo, store.handle_id, .None)?
+    }
+    match move tree_res {
+        .Ok(tree) => {
+            let close_res: Result<(), Error> = try { ContentStore.close(move store)? }
+            match close_res {
+                .Ok(()) => tree
+                .Err(err) => {
+                    Tree.close_quiet(move tree)
+                    fail err
+                }
+            }
+        }
+        .Err(err) => {
+            ContentStore.close_quiet(move store)
+            fail err
+        }
+    }
+}
+
+/// Loads a revision tree bound to this open `ContentStore` so content written with `ContentStore.put`
+/// can be referenced immediately in tree edits. Fails with `InvalidArguments` for in-memory stores.
+pub fn ContentStore.load_tree(store: ContentStore, revision: Option<RevisionSpecifier> = .None) -> Tree needs { Capi, Sys } fails { Error } {
+    let .Some(repo) = store.repository else {
+        fail invalid_arguments("an in-memory content store has no revision trees")
+    }
+    let rev = repo.revision(revision ?? RevisionSpecifier { raw: "" })?
+    load_tree_from_store_handle(repo, store.handle_id, .Some(rev.id))?
+}
+
+/// Loads an empty revision tree bound to this open `ContentStore`.
+pub fn ContentStore.load_empty_tree(store: ContentStore) -> Tree needs { Capi, Sys } fails { Error } {
+    let .Some(repo) = store.repository else {
+        fail invalid_arguments("an in-memory content store has no revision trees")
+    }
+    load_tree_from_store_handle(repo, store.handle_id, .None)?
+}
+
+/// Releases the tree handle and (if its store was already closed) flushes pending writes.
+pub fn Tree.close(move tree: Tree, skip_flush: bool = false) needs { Capi, Sys } fails { Error } {
+    let Tree { handle_id, repository } = move tree
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repository.path, repository.config)?
+        let args = RevisionTreeCloseArgs {
+            id: 1
+            handle: RevisionTree { handle_id }
+            skip_flush: if skip_flush { 1 } else { 0 }
+            ..RevisionTreeCloseArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_close_async(g, args, move p.callback())
+        move p
+    }
+    Pump.each(move pump) { _ => () }?
+}
+
+/// Closes a tree handle without propagating close/flush errors. Useful in `defer` / `errdefer`.
+pub fn Tree.close_quiet(move tree: Tree) needs { Capi, Sys } {
+    let closed = try {
+        Tree.close(move tree)?
+        true
+    } catch {
+        Error { .. } => false
+    }
+    let _ = closed
+}
+
+/// Returns summary metadata for the revision held by `tree`.
+pub fn Tree.info(tree: Tree) -> Tree.Info needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let args = RevisionTreeInfoArgs { id: 1, handle: tree_c_handle(tree) }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_info_async(g, args, move p.callback())
+        move p
+    }
+    let result: Option<Tree.Info> = .None
+    Pump.each(move pump) { ev =>
+        if decode_tree_info(ev) is .Some(info) {
+            result = .Some(move info)
+        }
+    }?
+    match result {
+        .Some(info) => info
+        .None => fail internal_error("revision tree info did not report a result")
+    }
+}
+
+/// Resolves a repository-relative path (`""` for root) to a `Tree.ResolvedPath`.
+pub fn Tree.resolve(tree: Tree, path: str) -> Tree.ResolvedPath needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let args = RevisionTreeResolvePathArgs {
+            id: 1
+            handle: tree_c_handle(tree)
+            path: to_text(path)?
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_resolve_path_async(g, args, move p.callback())
+        move p
+    }
+    let result: Option<Tree.ResolvedPath> = .None
+    Pump.each(move pump) { ev =>
+        if decode_tree_resolved_path(ev) is .Some(r) {
+            result = .Some(r)
+        }
+    }?
+    match result {
+        .Some(r) => r
+        .None => fail internal_error("revision tree resolve_path did not report a result")
+    }
+}
+
+/// Fetches the record for a single node ID in `tree`.
+pub fn Tree.node(tree: Tree, id: Tree.NodeId) -> Tree.Node needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let args = RevisionTreeNodeInfoArgs {
+            id: 1
+            handle: tree_c_handle(tree)
+            node_id: id.raw
+            ..RevisionTreeNodeInfoArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_node_info_async(g, args, move p.callback())
+        move p
+    }
+    let result: Option<Tree.Node> = .None
+    Pump.each(move pump) { ev =>
+        if decode_tree_node_info(ev) is .Some(node) {
+            result = .Some(move node)
+        }
+    }?
+    match result {
+        .Some(node) => node
+        .None => fail internal_error("revision tree node_info did not report a node")
+    }
+}
+
+/// Reconstructs the full repository-relative path of `id`.
+pub fn Tree.path(tree: Tree, id: Tree.NodeId) -> str needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let args = RevisionTreeNodePathArgs {
+            id: 1
+            handle: tree_c_handle(tree)
+            node_id: id.raw
+            ..RevisionTreeNodePathArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_node_path_async(g, args, move p.callback())
+        move p
+    }
+    let result: Option<str> = .None
+    Pump.each(move pump) { ev =>
+        if ev.tag == LORE_EVENT_REVISION_TREE_NODE_PATH && ev.data.len() >= 72 {
+            result = .Some(event_text(ev, 0))
+        }
+    }?
+    match result {
+        .Some(p) => p
+        .None => fail internal_error("revision tree node_path did not report a path")
+    }
+}
+
+/// Lists direct children of `directory` (defaults to root).
+pub fn Tree.children(tree: Tree, directory: Tree.NodeId = Tree.NodeId.root()) -> Vec<Tree.Node> needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let args = RevisionTreeListChildrenArgs {
+            id: 1
+            handle: tree_c_handle(tree)
+            parent_node_id: directory.raw
+            ..RevisionTreeListChildrenArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_list_children_async(g, args, move p.callback())
+        move p
+    }
+    let repo_id: Option<RepositoryId> = .None
+    let rev_id: Option<RevisionId> = .None
+    let nodes: Vec<Tree.Node> = []
+    Pump.each(move pump) { ev =>
+        if ev.tag == LORE_EVENT_REVISION_TREE_LIST_CHILDREN_BEGIN && ev.data.len() >= 60 {
+            repo_id = repo_id_from_slice(ev.data[8..24])
+            rev_id = revision_id_from_slice(ev.data[24..56])
+        } else if decode_tree_child(ev, repo_id, rev_id) is .Some(node) {
+            nodes.push(move node)
+        }
+    }?
+    nodes
+}
+
+priv fn normalize_tree_prefix(prefix: str) -> str {
+    let s = prefix.trim()
+    while s.starts_with("/") {
+        s = s[1..s.len()].clone()
+    }
+    while s.ends_with("/") {
+        s = s[0..s.len() - 1].clone()
+    }
+    if s == "." { "" } else { s }
+}
+
+priv fn is_missing_path_error(err: Error) -> bool {
+    err.kind == .NodeNotFound || err.kind == .FileNotFound || err.kind == .InvalidPath ||
+    (err.kind == .InvalidArguments && err.message.contains("does not resolve to a node"))
+}
+
+/// Looks up a single node by path inside `tree`, returning `.None` if the path does not exist.
+pub fn Tree.lookup(tree: Tree, path: str) -> Option<Tree.Node> needs { Capi, Sys } fails { Error } {
+    let clean = normalize_tree_prefix(path)
+    let resolved = try {
+        tree.resolve(clean)?
+    } catch {
+        e => {
+            if is_missing_path_error(e) { return .None }
+            fail e
+        }
+    }
+    .Some(tree.node(resolved.node_id)?)
+}
+
+priv struct WalkFrame {
+    entry: Option<Tree.Entry>
+    dir_id: Tree.NodeId
+    prefix: str
+    depth: u64
+    is_dir: bool
+    is_root: bool
+}
+
+/// Walks `tree` depth-first (pre-order) starting at `prefix` (`""` or `"."` for root) without
+/// checking files out. Children of each directory are sorted by `name` for deterministic order.
+pub fn Tree.walk(tree: Tree, prefix: str = "", options: Tree.WalkOptions = Tree.WalkOptions {}, visit: Tree.Entry -> ()) needs { Capi, Sys } fails { Error } {
+    let clean = normalize_tree_prefix(prefix)
+    let start_id = Tree.NodeId.root()
+    if !clean.is_empty() {
+        let resolved = tree.resolve(clean)?
+        let start_node = tree.node(resolved.node_id)?
+        if start_node.kind != .Some(.Directory) {
+            if options.include_deleted || start_node.staged_action != .Delete {
+                visit(Tree.Entry { path: clean, node: move start_node, depth: 0 })
+            }
+            return
+        }
+        start_id = resolved.node_id
+    }
+    let stack: Vec<WalkFrame> = [WalkFrame { entry: .None, dir_id: start_id, prefix: clean, depth: 0, is_dir: true, is_root: true }]
+    while !stack.is_empty() {
+        let frame = stack.pop() catch { std.NotFound { .. } => break }
+        if move frame.entry is .Some(entry) {
+            visit(entry)
+        }
+        if !frame.is_dir {
+            continue
+        }
+        let child_depth = if frame.is_root { 0 } else { frame.depth + 1 }
+        if options.max_depth != 0 && child_depth >= options.max_depth {
+            continue
+        }
+        let kids = tree.children(frame.dir_id)?
+        kids.sort_by { a, b =>
+            if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
+        }
+        let frames: Vec<WalkFrame> = []
+        for kid in kids {
+            if !options.include_deleted && kid.staged_action == .Delete {
+                continue
+            }
+            let entry_path = if frame.prefix.is_empty() {
+                kid.name.clone()
+            } else {
+                "${frame.prefix}/${kid.name}"
+            }
+            let is_dir = kid.kind == .Some(.Directory)
+            let emit = !is_dir || options.include_directories
+            let kid_id = kid.id
+            let entry: Option<Tree.Entry> = if emit {
+                .Some(Tree.Entry { path: entry_path.clone(), node: kid.clone(), depth: child_depth })
+            } else {
+                .None
+            }
+            if emit || is_dir {
+                frames.push(WalkFrame { entry: move entry, dir_id: kid_id, prefix: entry_path, depth: child_depth, is_dir, is_root: false })
+            }
+        }
+        let i = frames.len()
+        while i > 0 {
+            i -= 1
+            let sub = frames[i].clone()
+            stack.push(move sub)
+        }
+    }
+}
+
+/// Lists entries under `prefix` in deterministic depth-first order.
+pub fn Tree.list(tree: Tree, prefix: str = "", options: Tree.WalkOptions = Tree.WalkOptions {}) -> Vec<Tree.Entry> needs { Capi, Sys } fails { Error } {
+    let entries: Vec<Tree.Entry> = []
+    tree.walk(prefix, options) { entry =>
+        entries.push(entry.clone())
+    }?
+    entries
+}
+
+/// One-shot helper: loads `revision`'s tree, walks it, and closes the handle.
+pub fn Repository.walk_tree(repo: Repository, revision: Option<RevisionSpecifier> = .None, prefix: str = "", options: Tree.WalkOptions = Tree.WalkOptions {}, visit: Tree.Entry -> ()) needs { Capi, Sys } fails { Error } {
+    let tree = repo.load_tree(revision)?
+    let res: Result<(), Error> = try {
+        tree.walk(prefix, options, visit)?
+    }
+    match res {
+        .Ok(()) => Tree.close(move tree)?
+        .Err(err) => {
+            Tree.close_quiet(move tree)
+            fail err
+        }
+    }
+}
+
+/// One-shot helper: lists all entries of `revision`'s tree under `prefix` without checkout.
+pub fn Repository.list_tree(repo: Repository, revision: Option<RevisionSpecifier> = .None, prefix: str = "", options: Tree.WalkOptions = Tree.WalkOptions {}) -> Vec<Tree.Entry> needs { Capi, Sys } fails { Error } {
+    let entries: Vec<Tree.Entry> = []
+    repo.walk_tree(revision, prefix, options) { entry =>
+        entries.push(entry.clone())
+    }?
+    entries
+}
+
+/// One-shot helper: looks up a single node at `path` in `revision` without checkout.
+pub fn Repository.tree_node(repo: Repository, path: str, revision: Option<RevisionSpecifier> = .None) -> Option<Tree.Node> needs { Capi, Sys } fails { Error } {
+    let tree = repo.load_tree(revision)?
+    let res: Result<Option<Tree.Node>, Error> = try {
+        tree.lookup(path)?
+    }
+    match res {
+        .Ok(node) => {
+            Tree.close(move tree)?
+            node
+        }
+        .Err(err) => {
+            Tree.close_quiet(move tree)
+            fail err
+        }
+    }
+}
+
+/// Adds directories or files to `tree`, returning the new node IDs in input order.
+pub fn Tree.add(tree: Tree, nodes: Vec<Tree.NewNode>) -> Vec<Tree.NodeId> needs { Capi, Sys } fails { Error } {
+    if nodes.is_empty() {
+        return []
+    }
+    for node in nodes {
+        match node.parent {
+            .Entry(idx) => if idx >= nodes.len() {
+                fail invalid_arguments("parent entry index $idx is out of bounds")
+            }
+            .Node(id) => if id.raw == TREE_INVALID_NODE {
+                fail invalid_arguments("invalid parent node id ${id.raw}")
+            }
+        }
+        check_tree_mode(node.mode)?
+    }
+    let count = nodes.len()
+    let mapped: Map<u64, Tree.NodeId> = Map.new()
+    provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let entries: Vec<RevisionTreeAddEntry> = Vec.with_capacity(count)
+        for i in 0..count {
+            let n = nodes[i]
+            let (parent_node_id, parent_entry_index): (u32, u32) = match n.parent {
+                .Node(id) => (id.raw, 0)
+                .Entry(idx) => (TREE_INVALID_NODE, item_count(idx)?)
+            }
+            let kind_raw: u32 = match n.kind {
+                .Directory => LORE_NODE_TYPE_DIRECTORY
+                .File => LORE_NODE_TYPE_FILE
+                .Link => LORE_NODE_TYPE_LINK
+            }
+            let addr = match n.address {
+                .Some(a) => to_c_address(a)
+                .None => Address {}
+            }
+            entries.push(RevisionTreeAddEntry {
+                entry_id: i + 1
+                parent_node_id
+                parent_entry_index
+                name: to_text(n.name)?
+                kind: kind_raw
+                mode: n.mode
+                size: n.size
+                address: addr
+                ..RevisionTreeAddEntry {}
+            })
+        }
+        let byte_len = count * std.mem.size_of<RevisionTreeAddEntry>()
+        let ptr = Sys.calloc(count, std.mem.size_of<RevisionTreeAddEntry>())
+        if ptr == 0 { fail internal_error("out of memory allocating tree add entries") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_tree_add_entries(ptr, entries, byte_len)
+        let args = RevisionTreeAddArgs {
+            batch_id: 1
+            handle: tree_c_handle(tree)
+            entries: RevisionTreeAddEntryArray { ptr, count }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_tree_add_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REVISION_TREE_ADD_COMPLETE && ev.data.len() >= 16 {
+                let entry_id = std.bytes.load_u64_le(ev.data, 0)
+                let node_id = Tree.NodeId { raw: std.bytes.load_u32_le(ev.data, 8) }
+                let code = std.bytes.load_i32_le(ev.data, 12)
+                if code == 0 {
+                    mapped.insert(entry_id, node_id)
+                }
+            }
+        }?
+    }
+    let out: Vec<Tree.NodeId> = Vec.with_capacity(count)
+    for i in 0..count {
+        match mapped.get_cloned(i + 1) {
+            .Some(id) => out.push(id)
+            .None => fail internal_error("revision tree add missed entry ${i + 1}")
+        }
+    }
+    out
+}
+
+/// Deletes `nodes` (and their subtrees) from `tree`, returning total deleted node count.
+pub fn Tree.delete(tree: Tree, nodes: Vec<Tree.NodeId>) -> u64 needs { Capi, Sys } fails { Error } {
+    if nodes.is_empty() {
+        return 0
+    }
+    let total: u64 = 0
+    provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let entries: Vec<RevisionTreeDeleteEntry> = Vec.with_capacity(nodes.len())
+        for i in 0..nodes.len() {
+            entries.push(RevisionTreeDeleteEntry {
+                entry_id: i + 1
+                node_id: nodes[i].raw
+                ..RevisionTreeDeleteEntry {}
+            })
+        }
+        let byte_len = entries.len() * std.mem.size_of<RevisionTreeDeleteEntry>()
+        let ptr = Sys.calloc(entries.len(), std.mem.size_of<RevisionTreeDeleteEntry>())
+        if ptr == 0 { fail internal_error("out of memory allocating tree delete entries") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_tree_delete_entries(ptr, entries, byte_len)
+        let args = RevisionTreeDeleteArgs {
+            batch_id: 1
+            handle: tree_c_handle(tree)
+            entries: RevisionTreeDeleteEntryArray { ptr, count: entries.len() }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_tree_delete_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REVISION_TREE_DELETE_COMPLETE && ev.data.len() >= 16 {
+                total += std.bytes.load_u64_le(ev.data, 8)
+            }
+        }?
+    }
+    total
+}
+
+/// Replaces content addresses and sizes for existing file nodes in `tree`.
+pub fn Tree.modify(tree: Tree, modifications: Vec<Tree.Modification>) needs { Capi, Sys } fails { Error } {
+    if modifications.is_empty() {
+        return
+    }
+    for m in modifications {
+        check_tree_mode(m.mode)?
+    }
+    provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let entries: Vec<RevisionTreeModifyEntry> = Vec.with_capacity(modifications.len())
+        for i in 0..modifications.len() {
+            let m = modifications[i]
+            entries.push(RevisionTreeModifyEntry {
+                entry_id: i + 1
+                node_id: m.node_id.raw
+                mode: m.mode
+                size: m.size
+                address: to_c_address(m.address)
+                ..RevisionTreeModifyEntry {}
+            })
+        }
+        let byte_len = entries.len() * std.mem.size_of<RevisionTreeModifyEntry>()
+        let ptr = Sys.calloc(entries.len(), std.mem.size_of<RevisionTreeModifyEntry>())
+        if ptr == 0 { fail internal_error("out of memory allocating tree modify entries") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_tree_modify_entries(ptr, entries, byte_len)
+        let args = RevisionTreeModifyArgs {
+            batch_id: 1
+            handle: tree_c_handle(tree)
+            entries: RevisionTreeModifyEntryArray { ptr, count: entries.len() }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_tree_modify_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+/// Moves or renames nodes inside `tree`. Preserves node IDs and file identities.
+pub fn Tree.move_nodes(tree: Tree, moves: Vec<Tree.Move>) needs { Capi, Sys } fails { Error } {
+    if moves.is_empty() {
+        return
+    }
+    provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let entries: Vec<RevisionTreeMoveEntry> = Vec.with_capacity(moves.len())
+        for i in 0..moves.len() {
+            let m = moves[i]
+            entries.push(RevisionTreeMoveEntry {
+                entry_id: i + 1
+                node_id: m.node_id.raw
+                destination_parent_id: m.destination_id.raw
+                dst_name: to_text(m.name)?
+            })
+        }
+        let byte_len = entries.len() * std.mem.size_of<RevisionTreeMoveEntry>()
+        let ptr = Sys.calloc(entries.len(), std.mem.size_of<RevisionTreeMoveEntry>())
+        if ptr == 0 { fail internal_error("out of memory allocating tree move entries") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_tree_move_entries(ptr, entries, byte_len)
+        let args = RevisionTreeMoveArgs {
+            batch_id: 1
+            handle: tree_c_handle(tree)
+            entries: RevisionTreeMoveEntryArray { ptr, count: entries.len() }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_tree_move_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+/// Reads typed metadata values for `keys` pending on `tree` (and optionally falling back to
+/// the loaded revision when `including_loaded` is `true`). Supports all 7 `MetadataValue` variants
+/// including `.Binary` and `.Address`.
+pub fn Tree.metadata(tree: Tree, keys: Vec<str>, including_loaded: bool = false) -> Map<str, MetadataValue> needs { Capi, Sys } fails { Error } {
+    let values = Map.new<str, MetadataValue>()
+    if keys.is_empty() {
+        return values
+    }
+    let entry_err: Option<Error> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let entries: Vec<RevisionTreeMetadataGetEntry> = Vec.with_capacity(keys.len())
+        for i in 0..keys.len() {
+            entries.push(RevisionTreeMetadataGetEntry {
+                entry_id: i + 1
+                key: to_text(keys[i])?
+            })
+        }
+        let byte_len = entries.len() * std.mem.size_of<RevisionTreeMetadataGetEntry>()
+        let ptr = Sys.calloc(entries.len(), std.mem.size_of<RevisionTreeMetadataGetEntry>())
+        if ptr == 0 { fail internal_error("out of memory allocating tree metadata get entries") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_tree_meta_get_entries(ptr, entries, byte_len)
+        let args = RevisionTreeMetadataGetArgs {
+            batch_id: 1
+            handle: tree_c_handle(tree)
+            include_revision: if including_loaded { 1 } else { 0 }
+            entries: RevisionTreeMetadataGetEntryArray { ptr, count: entries.len() }
+            ..RevisionTreeMetadataGetArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_tree_metadata_get_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if decode_tree_metadata_get(ev) is .Some((_, key, code, value)) {
+                if code != 0 {
+                    entry_err = .Some(Error.from_code(code, "cannot read metadata value for $key"))
+                } else if move value is .Some(v) {
+                    values.insert(key, move v)
+                }
+            }
+        }?
+    }
+    if move entry_err is .Some(e) { fail e }
+    values
+}
+
+/// Reads a single metadata value from `tree`.
+pub fn Tree.metadata_value(tree: Tree, key: str, including_loaded: bool = false) -> Option<MetadataValue> needs { Capi, Sys } fails { Error } {
+    tree.metadata([key.clone()], including_loaded)?.lookup(key)
+}
+
+/// Sets typed revision metadata pending for the next `Tree.commit`.
+/// Unlike `Repository.set_revision_metadata`, this accepts all 7 variants including `.Binary`
+/// (raw bytes) and `.Address`.
+pub fn Tree.set_metadata(tree: Tree, values: Map<str, MetadataValue>) needs { Capi, Sys } fails { Error } {
+    if values.is_empty() {
+        return
+    }
+    let keys: Vec<str> = []
+    for k in values.keys_view() { keys.push(k.clone()) }
+    keys.sort()
+    let pinned_blobs: Vec<Vec<u8>> = []
+    let entry_err: Option<Error> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let entries: Vec<RevisionTreeMetadataSetEntry> = Vec.with_capacity(keys.len())
+        for i in 0..keys.len() {
+            let k = keys[i]
+            let .Some(v) = values.get_view(k) else { fail internal_error("missing metadata key $k") }
+            let text_val = match v {
+                .String(s) => to_text(s)?
+                _ => Text {}
+            }
+            let (bptr, blen): (u64, u64) = match v {
+                .Binary(b) => {
+                    // Copy once into `pinned_blobs` so every binary payload lives stationary in
+                    // contiguous owned memory for the full async call through LORE_EVENT_END.
+                    let owned = b.clone()
+                    let p = slice_ptr(owned)
+                    let l = owned.len()
+                    pinned_blobs.push(move owned)
+                    (p, l)
+                }
+                _ => (0, 0)
+            }
+            entries.push(RevisionTreeMetadataSetEntry {
+                entry_id: i + 1
+                key: to_text(k)?
+                value: pack_metadata_value(v, text_val, bptr, blen)
+            })
+        }
+        let byte_len = entries.len() * std.mem.size_of<RevisionTreeMetadataSetEntry>()
+        let ptr = Sys.calloc(entries.len(), std.mem.size_of<RevisionTreeMetadataSetEntry>())
+        if ptr == 0 { fail internal_error("out of memory allocating tree metadata set entries") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_tree_meta_set_entries(ptr, entries, byte_len)
+        let args = RevisionTreeMetadataSetArgs {
+            batch_id: 1
+            handle: tree_c_handle(tree)
+            entries: RevisionTreeMetadataSetEntryArray { ptr, count: entries.len() }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_tree_metadata_set_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REVISION_TREE_METADATA_SET_COMPLETE && ev.data.len() >= 12 {
+                let code = std.bytes.load_i32_le(ev.data, 8)
+                if code != 0 {
+                    entry_err = .Some(Error.from_code(code, "failed to set tree metadata"))
+                }
+            }
+        }?
+    }
+    let _ = pinned_blobs.len()
+    if move entry_err is .Some(e) { fail e }
+}
+
+/// Clears pending metadata keys from `tree`, returning the unique keys that were actually present.
+pub fn Tree.clear_metadata(tree: Tree, keys: Vec<str>) -> Vec<str> needs { Capi, Sys } fails { Error } {
+    if keys.is_empty() {
+        return []
+    }
+    let removed_ids: Vec<u64> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let entries: Vec<RevisionTreeMetadataClearEntry> = Vec.with_capacity(keys.len())
+        for i in 0..keys.len() {
+            entries.push(RevisionTreeMetadataClearEntry {
+                entry_id: i + 1
+                key: to_text(keys[i])?
+            })
+        }
+        let byte_len = entries.len() * std.mem.size_of<RevisionTreeMetadataClearEntry>()
+        let ptr = Sys.calloc(entries.len(), std.mem.size_of<RevisionTreeMetadataClearEntry>())
+        if ptr == 0 { fail internal_error("out of memory allocating tree metadata clear entries") }
+        defer Sys.free(ptr)
+        let _ = Sys.fill_tree_meta_clear_entries(ptr, entries, byte_len)
+        let args = RevisionTreeMetadataClearArgs {
+            batch_id: 1
+            handle: tree_c_handle(tree)
+            entries: RevisionTreeMetadataClearEntryArray { ptr, count: entries.len() }
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_tree_metadata_clear_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REVISION_TREE_METADATA_CLEAR_COMPLETE && ev.data.len() >= 16 {
+                if ev.data[8] != 0 {
+                    removed_ids.push(std.bytes.load_u64_le(ev.data, 0))
+                }
+            }
+        }?
+    }
+    let seen = std.Set.new<str>()
+    let out: Vec<str> = []
+    for eid in removed_ids {
+        if eid >= 1 && eid <= keys.len() {
+            let k = keys[eid - 1].clone()
+            if seen.insert(k.clone()) {
+                out.push(move k)
+            }
+        }
+    }
+    out
+}
+
+/// Commits the edits and pending metadata in `tree` as a new revision without touching the
+/// working directory. Returns the newly committed `Revision` with its metadata.
+pub fn Tree.commit(tree: Tree, options: Tree.CommitOptions = Tree.CommitOptions {}) -> Revision needs { Capi, Sys } fails { Error } {
+    let pending = Map.new<str, MetadataValue>()
+    if options.message is .Some(msg) {
+        pending.insert("message", .String(msg.clone()))
+    }
+    if tree.repository.config.identity is .Some(who) {
+        if !who.is_empty() {
+            let existing = tree.metadata(["created-by", "committed-by"], false)?
+            if existing.get_view("created-by") is .None {
+                pending.insert("created-by", .String(who.clone()))
+            }
+            if existing.get_view("committed-by") is .None {
+                pending.insert("committed-by", .String(who.clone()))
+            }
+        }
+    }
+    if !pending.is_empty() {
+        tree.set_metadata(pending)?
+    }
+    let parent_other = match options.second_parent {
+        .Some(id) => to_c_hash(id.bytes())
+        .None => Hash {}
+    }
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(tree.repository.path, tree.repository.config)?
+        let args = RevisionTreeCommitArgs {
+            id: 1
+            handle: tree_c_handle(tree)
+            options: RevisionTreeCommitOptions {
+                remote_write: if options.remote_write { 1 } else { 0 }
+                parent_other
+            }
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_tree_commit_async(g, args, move p.callback())
+        move p
+    }
+    let committed_id: Option<RevisionId> = .None
+    let commit_err: Option<Error> = .None
+    Pump.each(move pump) { ev =>
+        if decode_tree_commit_complete(ev) is .Some((rev, _, code)) {
+            if code != 0 {
+                commit_err = .Some(Error.from_code(code, "revision tree commit failed"))
+            } else if rev is .Some(id) {
+                committed_id = .Some(id)
+            }
+        } else if ev.tag == LORE_EVENT_REVISION_COMMIT_REVISION {
+            if decode_commit_revision(ev) is .Some((_, rev)) {
+                committed_id = .Some(rev.id)
+            }
+        }
+    }?
+    if move commit_err is .Some(e) { fail e }
+    let .Some(id) = committed_id else {
+        fail internal_error("revision tree commit did not report a revision id")
+    }
+    tree.repository.revision(RevisionSpecifier.id(id))?
+}

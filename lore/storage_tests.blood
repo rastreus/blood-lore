@@ -1,0 +1,139 @@
+namespace lore
+
+test "ContentHash round trips bytes, hex, and revision IDs" {
+    let raw: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        raw[i] = (i * 7 + 3).to_u8()
+    }
+    let h = ContentHash.from_bytes(raw) catch { _ => { assert false; ContentHash { raw: [0; 32] } } }
+    assert !h.is_zero()
+    let hex = h.to_hex()
+    assert hex.len() == 64
+    assert std.text.show(h) == hex
+    let h2 = ContentHash.from_hex(hex) catch { _ => { assert false; ContentHash { raw: [0; 32] } } }
+    assert h == h2
+    let rid = RevisionId.from_bytes(raw) catch { _ => { assert false; RevisionId { raw: [0; 32] } } }
+    assert ContentHash.from_revision_id(rid) == h
+    assert (ContentHash { raw: [0; 32] }).is_zero()
+    assert content_hash_from_slice([0; 32]) is .None
+    assert content_hash_from_slice(raw) == .Some(h)
+    let bad_len = try {
+        let _ = ContentHash.from_bytes([1, 2, 3])?
+        false
+    } catch {
+        e => e.kind == .InvalidArguments
+    }
+    assert bad_len
+    let bad_hex = try {
+        let _ = ContentHash.from_hex("zz")?
+        false
+    } catch {
+        e => e.kind == .InvalidArguments
+    }
+    assert bad_hex
+}
+
+test "ContentStore KeyType round trips all ten variants" {
+    let cases: Vec<(ContentStore.KeyType, u32)> = [
+        (.Untyped, LORE_KEY_TYPE_UNTYPED),
+        (.BranchMetadata, LORE_KEY_TYPE_BRANCH_METADATA),
+        (.BranchId, LORE_KEY_TYPE_BRANCH_ID),
+        (.BranchLatest, LORE_KEY_TYPE_BRANCH_LATEST_POINTER),
+        (.RepositoryMetadata, LORE_KEY_TYPE_REPOSITORY_METADATA),
+        (.RepositoryId, LORE_KEY_TYPE_REPOSITORY_ID),
+        (.Instance, LORE_KEY_TYPE_INSTANCE),
+        (.Published, LORE_KEY_TYPE_RESOLVE),
+        (.ScopeMetadata, LORE_KEY_TYPE_SCOPE_METADATA),
+        (.ScopeId, LORE_KEY_TYPE_SCOPE_ID),
+    ]
+    for (kt, raw) in cases {
+        assert kt.to_raw() == raw
+        assert ContentStore.KeyType.from_raw(raw) == .Some(kt)
+    }
+    assert ContentStore.KeyType.from_raw(999) is .None
+}
+
+test "compute_range_len handles whole, partial, clamped, empty, and past-end ranges" {
+    assert compute_range_len(100, 0, 0) == .Some(100)
+    assert compute_range_len(100, 20, 30) == .Some(30)
+    assert compute_range_len(100, 80, 50) == .Some(20)
+    assert compute_range_len(100, 100, 0) == .Some(0)
+    assert compute_range_len(100, 100, 10) == .Some(0)
+    assert compute_range_len(100, 101, 0) is .None
+    assert compute_range_len(0, 0, 0) == .Some(0)
+}
+
+test "decode_item_error reads error code, message, and trace" {
+    let data: Vec<u8> = Vec.filled(96, 0)
+    // Put code 80 (ADDRESS_NOT_FOUND) at offset 56.
+    data[56] = 80
+    let ok_ev = Event { tag: LORE_EVENT_STORAGE_GET_ITEM_COMPLETE, data: Vec.filled(96, 0), texts: [], blobs: [], traces: [] }
+    assert decode_item_error(ok_ev, 56) is .None
+    let err_ev = Event {
+        tag: LORE_EVENT_STORAGE_GET_ITEM_COMPLETE
+        data
+        texts: ["address missing"]
+        blobs: []
+        traces: [Error.TraceLocation { file: "store.rs", line: 12, column: 3, context: "get" }]
+    }
+    let .Some(err) = decode_item_error(err_ev, 56) else { assert false; return }
+    assert err.code == 80
+    assert err.kind == .AddressNotFound
+    assert err.message == "address missing"
+    assert err.trace.len() == 1
+    assert err.trace[0].file == "store.rs"
+}
+
+test "decode_file_hash, decode_file_dump, and decode_file_obliterate match capi layouts" {
+    let hash_data: Vec<u8> = Vec.filled(56, 0)
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(4096)
+    for i in 0..8 { hash_data[16 + i] = b.view_of()[i] }
+    for i in 0..32 { hash_data[24 + i] = (i + 1).to_u8() }
+    let fh_ev = Event { tag: LORE_EVENT_FILE_HASH, data: hash_data, texts: ["a.bin"], blobs: [], traces: [] }
+    let .Some(fh) = decode_file_hash(fh_ev) else { assert false; return }
+    assert fh.path == "a.bin"
+    assert fh.size == 4096
+    assert fh.hash[0] == 1 && fh.hash[31] == 32
+
+    let dump_miss = Event { tag: LORE_EVENT_FILE_DUMP, data: Vec.filled(72, 0), texts: [], blobs: [], traces: [] }
+    let .Some(miss_res) = decode_file_dump(dump_miss) else { assert false; return }
+    assert miss_res is .None
+
+    let dump_data: Vec<u8> = Vec.filled(72, 0)
+    dump_data[0] = 0xAA
+    dump_data[32] = 0xBB
+    dump_data[52] = 123
+    dump_data[56] = 200
+    dump_data[64] = 1
+    let dump_hit = Event { tag: LORE_EVENT_FILE_DUMP, data: dump_data, texts: [], blobs: [], traces: [] }
+    let .Some(.Some(sc)) = decode_file_dump(dump_hit) else { assert false; return }
+    assert sc.address.hash[0] == 0xAA && sc.address.context[0] == 0xBB
+    assert sc.payload_size == 123
+    assert sc.size == 200
+
+    let ob_data: Vec<u8> = Vec.filled(64, 0)
+    ob_data[0] = 0xCC
+    ob_data[48] = 3
+    ob_data[56] = 2
+    let ob_ev = Event { tag: LORE_EVENT_FILE_OBLITERATE, data: ob_data, texts: [], blobs: [], traces: [] }
+    let .Some(ob) = decode_file_obliterate(ob_ev) else { assert false; return }
+    assert ob.address.hash[0] == 0xCC
+    assert ob.fragment_count == 3
+    assert ob.payload_count == 2
+}
+
+test "decode_put_complete decodes address and locality flags" {
+    let data: Vec<u8> = Vec.filled(104, 0)
+    data[8] = 0x11
+    data[40] = 0x22
+    data[96] = 1
+    data[97] = 0
+    let ev = Event { tag: LORE_EVENT_STORAGE_PUT_ITEM_COMPLETE, data, texts: [], blobs: [], traces: [] }
+    let .Some((res, err)) = decode_put_complete(ev) else { assert false; return }
+    assert err is .None
+    assert res.address.hash[0] == 0x11
+    assert res.address.context[0] == 0x22
+    assert res.stored_locally
+    assert !res.stored_remotely
+}

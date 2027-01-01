@@ -82,10 +82,31 @@ priv fn absolute_path(path: str) -> str needs { Sys } fails { Error } {
 
 /// Builds zero-initialized global arguments with both `repository_path` and `working_directory`
 /// pinned to `path` so relative file paths never resolve against the caller's process cwd.
-priv fn build_globals(path: str, config: Repository.Config, force_offline: bool = false, force_remote: bool = false) -> Globals needs { std.mem.Arena } fails { Error } {
+priv fn build_globals(path: str, config: Repository.Config, force_offline: bool = false, force_remote: bool = false, force: bool = false) -> Globals needs { std.mem.Arena } fails { Error } {
     let repo_text = to_text(path)?
     let offline_flag: u8 = if config.offline || force_offline { 1 } else { 0 }
     let remote_flag: u8 = if force_remote { 1 } else { 0 }
+    let force_flag: u8 = if force { 1 } else { 0 }
+    let max_conn: u32 = match config.max_connections {
+        .Some(n) => n
+        .None => 0
+    }
+    Globals {
+        repository_path: repo_text
+        working_directory: repo_text
+        identity: to_optional_text(config.identity)?
+        force: force_flag
+        offline: offline_flag
+        remote: remote_flag
+        max_connections: max_conn
+        event_interval_ms: config.event_interval_ms
+        ..Globals {}
+    }
+}
+
+priv fn build_store_globals(repo_path: Option<str>, config: Repository.Config) -> Globals needs { std.mem.Arena } fails { Error } {
+    let repo_text = to_optional_text(repo_path)?
+    let offline_flag: u8 = if config.offline { 1 } else { 0 }
     let max_conn: u32 = match config.max_connections {
         .Some(n) => n
         .None => 0
@@ -95,11 +116,51 @@ priv fn build_globals(path: str, config: Repository.Config, force_offline: bool 
         working_directory: repo_text
         identity: to_optional_text(config.identity)?
         offline: offline_flag
-        remote: remote_flag
         max_connections: max_conn
         event_interval_ms: config.event_interval_ms
         ..Globals {}
     }
+}
+
+/// Returns the address of the first byte of a non-empty slice without copying or `std.Unsafe`,
+/// or `0` for an empty slice. Keep the slice alive with `keep_bytes` / `keep_mut_bytes` until
+/// Lore finishes reading or writing it (`LORE_EVENT_END`).
+priv fn slice_ptr(bytes: [u8]) -> u64 needs { Sys } {
+    if bytes.is_empty() { 0 } else { Sys.byte_ptr(bytes, bytes[0].to_i32(), 1) }
+}
+
+priv fn keep_bytes(_bytes: [u8]) {}
+
+priv fn keep_mut_bytes(mut _bytes: [u8]) {}
+
+priv fn to_c_partition(id: RepositoryId) -> Partition {
+    Partition { data: id.bytes() }
+}
+
+priv fn to_c_hash(bytes: [u8; 32]) -> Hash {
+    Hash { data: bytes }
+}
+
+priv fn to_c_context(bytes: [u8; 16]) -> Context {
+    Context { data: bytes }
+}
+
+priv fn to_c_address(addr: ContentAddress) -> Address {
+    Address { hash: Hash { data: addr.hash }, context: Context { data: addr.context } }
+}
+
+priv fn raw_address_from_slice(bytes: [u8]) -> ContentAddress {
+    ContentAddress {
+        hash: copy_32(bytes[0..32])
+        context: copy_16(bytes[32..48])
+    }
+}
+
+priv fn address_from_slice(bytes: [u8]) -> Option<ContentAddress> {
+    if bytes.len() < 48 || is_all_zero(bytes[0..48]) {
+        return .None
+    }
+    .Some(raw_address_from_slice(bytes))
 }
 
 /// Stationary C storage for metadata formats and per-item counts. Pair with defer.

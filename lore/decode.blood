@@ -11,29 +11,52 @@ priv fn event_text(event: Event, idx: u64) -> str {
     if idx < event.texts.len() { event.texts[idx].clone() } else { "" }
 }
 
+priv fn decode_metadata_value(value_tag: u32, payload: [u8], move text_value: str, move blob_value: Option<Vec<u8>>) -> Option<MetadataValue> {
+    if payload.len() < 48 {
+        return .None
+    }
+    let value: MetadataValue = match value_tag {
+        LORE_METADATA_TYPE_STRING => .String(move text_value)
+        LORE_METADATA_TYPE_NUMERIC => .Number(std.bytes.load_u64_le(payload, 0))
+        LORE_METADATA_TYPE_BOOLEAN => .Bool(payload[0] != 0)
+        LORE_METADATA_TYPE_BINARY => {
+            let bytes = move blob_value ?? []
+            .Binary(move bytes)
+        }
+        LORE_METADATA_TYPE_HASH => .Hash(copy_32(payload[0..32]))
+        LORE_METADATA_TYPE_CONTEXT => .Context(copy_16(payload[0..16]))
+        LORE_METADATA_TYPE_ADDRESS => .Address(ContentAddress {
+            hash: copy_32(payload[0..32])
+            context: copy_16(payload[32..48])
+        })
+        _ => return .None
+    }
+    .Some(move value)
+}
+
 priv fn decode_metadata(event: Event) -> Option<(str, MetadataValue)> {
     if event.tag != LORE_EVENT_METADATA || event.data.len() < 72 {
         return .None
     }
     let key = event_text(event, 0)
     let value_tag = std.bytes.load_u32_le(event.data, 16)
-    let value: MetadataValue = match value_tag {
-        LORE_METADATA_TYPE_STRING => .String(event_text(event, 1))
-        LORE_METADATA_TYPE_NUMERIC => .Number(std.bytes.load_u64_le(event.data, 24))
-        LORE_METADATA_TYPE_BOOLEAN => .Bool(event.data[24] != 0)
-        LORE_METADATA_TYPE_BINARY => {
-            let bytes = if event.blobs.len() > 0 { event.blobs[0].clone() } else { [] }
-            .Binary(move bytes)
-        }
-        LORE_METADATA_TYPE_HASH => .Hash(copy_32(event.data[24..56]))
-        LORE_METADATA_TYPE_CONTEXT => .Context(copy_16(event.data[24..40]))
-        LORE_METADATA_TYPE_ADDRESS => .Address(ContentAddress {
-            hash: copy_32(event.data[24..56])
-            context: copy_16(event.data[56..72])
-        })
-        _ => return .None
+    let blob: Option<Vec<u8>> = if event.blobs.len() > 0 { .Some(event.blobs[0].clone()) } else { .None }
+    let .Some(value) = decode_metadata_value(value_tag, event.data[24..72], event_text(event, 1), move blob) else {
+        return .None
     }
     .Some((key, move value))
+}
+
+priv fn decode_item_error(event: Event, error_offset: u64) -> Option<Error> {
+    if event.data.len() < error_offset + 4 {
+        return .None
+    }
+    let code = std.bytes.load_i32_le(event.data, error_offset)
+    if code == 0 {
+        return .None
+    }
+    let message = event_text(event, 0)
+    .Some(Error.with_trace(code, message, event.traces.clone()))
 }
 
 priv fn decode_create_id(event: Event) -> Option<RepositoryId> {

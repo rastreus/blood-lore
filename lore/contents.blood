@@ -1,0 +1,426 @@
+/// Repository-level content hashing, inspection, writing, obliteration, and direct reads.
+namespace lore
+
+/// Content hash computed for a file by `Repository.content_hashes`.
+@derive(Eq)
+pub struct FileHash {
+    pub path: str
+    pub size: u64
+    pub hash: [u8; 32]
+}
+
+/// How Lore's store holds a piece of content.
+@derive(Copy, Eq)
+pub struct StoredContent {
+    pub address: ContentAddress
+    pub size: u64
+    pub payload_size: u32
+}
+
+/// Summary of content removed by `Repository.obliterate` / `Repository.obliterate_at`.
+@derive(Copy, Eq)
+pub struct ObliterationResult {
+    pub address: ContentAddress
+    pub fragment_count: u64
+    pub payload_count: u64
+}
+
+priv fn decode_file_hash(ev: Event) -> Option<FileHash> {
+    if ev.tag != LORE_EVENT_FILE_HASH || ev.data.len() < 56 {
+        return .None
+    }
+    .Some(FileHash {
+        path: event_text(ev, 0)
+        size: std.bytes.load_u64_le(ev.data, 16)
+        hash: copy_32(ev.data[24..56])
+    })
+}
+
+priv fn decode_file_dump(ev: Event) -> Option<Option<StoredContent>> {
+    if ev.tag != LORE_EVENT_FILE_DUMP || ev.data.len() < 65 {
+        return .None
+    }
+    if ev.data[64] == 0 {
+        return .Some(.None)
+    }
+    .Some(.Some(StoredContent {
+        address: raw_address_from_slice(ev.data[0..48])
+        size: std.bytes.load_u64_le(ev.data, 56)
+        payload_size: std.bytes.load_u32_le(ev.data, 52)
+    }))
+}
+
+priv fn decode_file_obliterate(ev: Event) -> Option<ObliterationResult> {
+    if ev.tag != LORE_EVENT_FILE_OBLITERATE || ev.data.len() < 64 {
+        return .None
+    }
+    .Some(ObliterationResult {
+        address: raw_address_from_slice(ev.data[0..48])
+        fragment_count: std.bytes.load_u64_le(ev.data, 48)
+        payload_count: std.bytes.load_u64_le(ev.data, 56)
+    })
+}
+
+/// Computes content hashes for `paths` (relative to `repo.path`, or absolute paths).
+pub fn Repository.content_hashes(repo: Repository, paths: Vec<str>) -> Vec<FileHash> needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() {
+        return []
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let args = FileHashArgs { paths: text_array_as_texts(arr) }
+        let pump = Pump.open_or_fail()?
+        Capi.file_hash_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let hashes: Vec<FileHash> = []
+    for ev in events {
+        if decode_file_hash(ev) is .Some(h) {
+            hashes.push(move h)
+        }
+    }
+    hashes
+}
+
+priv fn file_dump(repo: Repository, path: Option<str>, address: Option<ContentAddress>) -> Option<StoredContent> needs { Capi, Sys } fails { Error } {
+    let addr_text: Option<str> = match address {
+        .Some(a) => .Some(a.to_hex())
+        .None => .None
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = FileDumpArgs {
+            address: to_optional_text(addr_text)?
+            path: to_optional_text(path)?
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.file_dump_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let result: Option<Option<StoredContent>> = .None
+    for ev in events {
+        if decode_file_dump(ev) is .Some(entry) {
+            result = .Some(entry)
+        }
+    }
+    match result {
+        .Some(entry) => entry
+        .None => fail internal_error("file dump did not report stored content")
+    }
+}
+
+/// Returns how `repo`'s store holds the committed version of `path`, or `.None` if absent.
+pub fn Repository.stored_content(repo: Repository, path: str) -> Option<StoredContent> needs { Capi, Sys } fails { Error } {
+    file_dump(repo, .Some(path.clone()), .None)?
+}
+
+/// Returns how `repo`'s store holds content at `address`, or `.None` if absent.
+pub fn Repository.stored_content_at(repo: Repository, address: ContentAddress) -> Option<StoredContent> needs { Capi, Sys } fails { Error } {
+    file_dump(repo, .None, .Some(address))?
+}
+
+priv fn resolve_destination(repo_path: str, destination: str) -> str needs { Sys } fails { Error } {
+    if destination.is_empty() {
+        fail invalid_arguments("destination path must not be empty")
+    }
+    if std.path.is_abs(destination) {
+        std.path.normalize(destination)
+    } else {
+        std.path.normalize(std.path.join(repo_path, destination))
+    }
+}
+
+priv fn write_file_contents(repo: Repository, path: Option<str>, address: Option<ContentAddress>, revision: Option<RevisionSpecifier>, destination: str, replace: bool) needs { Capi, Sys } fails { Error } {
+    let abs_dest = resolve_destination(repo.path, destination)?
+    let addr_text: Option<str> = match address {
+        .Some(a) => .Some(a.to_hex())
+        .None => .None
+    }
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, false, false, replace)?
+        let args = FileWriteArgs {
+            address: to_optional_text(addr_text)?
+            path: to_optional_text(path)?
+            revision: revision_text(revision)?
+            output: to_text(abs_dest)?
+        }
+        let p = Pump.open_or_fail()?
+        Capi.file_write_async(g, args, move p.callback())
+        move p
+    }
+    Pump.each(move pump) { _ => () }?
+}
+
+/// Writes the content of `path` at `revision` (or current revision) directly to `destination`.
+pub fn Repository.write_contents(repo: Repository, path: str, destination: str, revision: Option<RevisionSpecifier> = .None, replace: bool = false) needs { Capi, Sys } fails { Error } {
+    write_file_contents(repo, .Some(path.clone()), .None, revision, destination, replace)?
+}
+
+/// Writes the content at `address` directly to `destination`.
+pub fn Repository.write_contents_at(repo: Repository, address: ContentAddress, destination: str, replace: bool = false) needs { Capi, Sys } fails { Error } {
+    write_file_contents(repo, .None, .Some(address), .None, destination, replace)?
+}
+
+priv fn obliterate_entry(repo: Repository, path: Option<str>, address: Option<ContentAddress>) -> ObliterationResult needs { Capi, Sys } fails { Error } {
+    let addr_text: Option<str> = match address {
+        .Some(a) => .Some(a.to_hex())
+        .None => .None
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = FileObliterateArgs {
+            address: to_optional_text(addr_text)?
+            path: to_optional_text(path)?
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.file_obliterate_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let result: Option<ObliterationResult> = .None
+    for ev in events {
+        if decode_file_obliterate(ev) is .Some(r) {
+            result = .Some(r)
+        }
+    }
+    match result {
+        .Some(r) => r
+        .None => fail internal_error("file obliterate did not report a result")
+    }
+}
+
+/// Permanently removes the stored content of `path` in the current revision and deletes it on disk.
+pub fn Repository.obliterate(repo: Repository, path: str) -> ObliterationResult needs { Capi, Sys } fails { Error } {
+    obliterate_entry(repo, .Some(path.clone()), .None)?
+}
+
+/// Permanently removes content at `address` without changing the working directory.
+pub fn Repository.obliterate_at(repo: Repository, address: ContentAddress) -> ObliterationResult needs { Capi, Sys } fails { Error } {
+    obliterate_entry(repo, .None, .Some(address))?
+}
+
+priv fn close_tree_and_store(move tree: Tree, move store: ContentStore) needs { Capi, Sys } fails { Error } {
+    let t_err: Option<Error> = try {
+        Tree.close(move tree)?
+        .None
+    } catch { e => .Some(move e) }
+    ContentStore.close(move store)?
+    if move t_err is .Some(e) { fail e }
+}
+
+priv fn resolve_file_node_for_read(tree: Tree, path: str) -> (Option<ContentAddress>, u64) needs { Capi, Sys } fails { Error } {
+    let .Some(node) = tree.lookup(path)? else {
+        fail Error.from_code(LORE_ERROR_CODE_FILE_NOT_FOUND, "file not found in revision tree: $path")
+    }
+    if node.kind != .Some(.File) {
+        fail invalid_arguments("revision tree path is not a file: $path")
+    }
+    (node.address, node.size)
+}
+
+/// Reads `path` at `revision` (or current revision) directly from the content store without
+/// checking out the revision. Allocates once for non-empty ranges and uses zero pipe payload copies.
+pub fn Repository.read_file(repo: Repository, path: str, revision: Option<RevisionSpecifier> = .None, range: ByteRange = ByteRange {}) -> Vec<u8> needs { Capi, Sys } fails { Error } {
+    let store = repo.open_store()?
+    let tree_res: Result<Tree, Error> = try { store.load_tree(revision)? }
+    let tree = match tree_res {
+        .Ok(t) => move t
+        .Err(e) => {
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    let node_res: Result<(Option<ContentAddress>, u64), Error> = try {
+        resolve_file_node_for_read(tree, path)?
+    }
+    let (addr_opt, size) = match node_res {
+        .Ok(pair) => pair
+        .Err(e) => {
+            Tree.close_quiet(move tree)
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    let read_res: Result<Vec<u8>, Error> = try {
+        match addr_opt {
+            .None => {
+                let .Some(n) = compute_range_len(size, range.offset, range.length) else {
+                    fail invalid_arguments("offset ${range.offset} exceeds content size $size")
+                }
+                if n == 0 {
+                    []
+                } else {
+                    fail Error.from_code(LORE_ERROR_CODE_ADDRESS_NOT_FOUND, "file has no content address: $path")
+                }
+            }
+            .Some(addr) => {
+                let .Some(read_len) = compute_range_len(size, range.offset, range.length) else {
+                    fail invalid_arguments("offset ${range.offset} exceeds content size $size")
+                }
+                if read_len == 0 {
+                    []
+                } else {
+                    let out: Vec<u8> = Vec.filled(read_len, 0)
+                    let written = store.get_into(addr, repo.id, mut out, ContentStore.GetOptions { offset: range.offset, length: range.length })?
+                    if written < read_len { out.slice(0, written) } else { out }
+                }
+            }
+        }
+    }
+    match read_res {
+        .Ok(bytes) => {
+            close_tree_and_store(move tree, move store)?
+            bytes
+        }
+        .Err(e) => {
+            Tree.close_quiet(move tree)
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+}
+
+/// Reads `path` at `revision` directly into caller-owned `dest` with zero payload copies across
+/// the event pipe. Returns the number of bytes written.
+pub fn Repository.read_file_into(repo: Repository, path: str, mut dest: [u8], offset: u64 = 0, revision: Option<RevisionSpecifier> = .None) -> u64 needs { Capi, Sys } fails { Error } {
+    let store = repo.open_store()?
+    let tree_res: Result<Tree, Error> = try { store.load_tree(revision)? }
+    let tree = match tree_res {
+        .Ok(t) => move t
+        .Err(e) => {
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    let node_res: Result<(Option<ContentAddress>, u64), Error> = try {
+        resolve_file_node_for_read(tree, path)?
+    }
+    let (addr_opt, size) = match node_res {
+        .Ok(pair) => pair
+        .Err(e) => {
+            Tree.close_quiet(move tree)
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    let read_res: Result<u64, Error> = try {
+        match addr_opt {
+            .None => {
+                if offset > size { fail invalid_arguments("offset $offset exceeds content size $size") }
+                if size == offset {
+                    0
+                } else {
+                    fail Error.from_code(LORE_ERROR_CODE_ADDRESS_NOT_FOUND, "file has no content address: $path")
+                }
+            }
+            .Some(addr) => store.get_into(addr, repo.id, mut dest, ContentStore.GetOptions { offset, length: 0 })?
+        }
+    }
+    match read_res {
+        .Ok(n) => {
+            close_tree_and_store(move tree, move store)?
+            n
+        }
+        .Err(e) => {
+            Tree.close_quiet(move tree)
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+}
+
+/// Streams `path` at `revision` leaf-by-leaf to `on_chunk` without checking out the revision.
+pub fn Repository.read_file_chunks(repo: Repository, path: str, revision: Option<RevisionSpecifier> = .None, range: ByteRange = ByteRange {}, on_chunk: ContentChunk -> ()) needs { Capi, Sys } fails { Error } {
+    let store = repo.open_store()?
+    let tree_res: Result<Tree, Error> = try { store.load_tree(revision)? }
+    let tree = match tree_res {
+        .Ok(t) => move t
+        .Err(e) => {
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    let node_res: Result<(Option<ContentAddress>, u64), Error> = try {
+        resolve_file_node_for_read(tree, path)?
+    }
+    let (addr_opt, size) = match node_res {
+        .Ok(pair) => pair
+        .Err(e) => {
+            Tree.close_quiet(move tree)
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    let read_res: Result<(), Error> = try {
+        match addr_opt {
+            .None => {
+                if range.offset > size { fail invalid_arguments("offset ${range.offset} exceeds content size $size") }
+            }
+            .Some(addr) => {
+                store.get_chunks(addr, repo.id, ContentStore.GetOptions { offset: range.offset, length: range.length }, on_chunk)?
+            }
+        }
+    }
+    match read_res {
+        .Ok(()) => {
+            close_tree_and_store(move tree, move store)?
+        }
+        .Err(e) => {
+            Tree.close_quiet(move tree)
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+}
+
+/// Reads content at `address` from `repo`'s store into a `Vec<u8>`.
+pub fn Repository.read_content(repo: Repository, address: ContentAddress, range: ByteRange = ByteRange {}) -> Vec<u8> needs { Capi, Sys } fails { Error } {
+    let store = repo.open_store()?
+    let res: Result<Vec<u8>, Error> = try {
+        store.get(address, repo.id, ContentStore.GetOptions { offset: range.offset, length: range.length })?
+    }
+    match res {
+        .Ok(bytes) => {
+            ContentStore.close(move store)?
+            bytes
+        }
+        .Err(e) => {
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+}
+
+/// Reads content at `address` directly into caller-owned `dest` with zero pipe payload copies.
+pub fn Repository.read_content_into(repo: Repository, address: ContentAddress, mut dest: [u8], offset: u64 = 0) -> u64 needs { Capi, Sys } fails { Error } {
+    let store = repo.open_store()?
+    let res: Result<u64, Error> = try {
+        store.get_into(address, repo.id, mut dest, ContentStore.GetOptions { offset, length: 0 })?
+    }
+    match res {
+        .Ok(n) => {
+            ContentStore.close(move store)?
+            n
+        }
+        .Err(e) => {
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+}
+
+/// Streams content at `address` leaf-by-leaf to `on_chunk`.
+pub fn Repository.read_content_chunks(repo: Repository, address: ContentAddress, range: ByteRange = ByteRange {}, on_chunk: ContentChunk -> ()) needs { Capi, Sys } fails { Error } {
+    let store = repo.open_store()?
+    let res: Result<(), Error> = try {
+        store.get_chunks(address, repo.id, ContentStore.GetOptions { offset: range.offset, length: range.length }, on_chunk)?
+    }
+    match res {
+        .Ok(()) => ContentStore.close(move store)?
+        .Err(e) => {
+            ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+}

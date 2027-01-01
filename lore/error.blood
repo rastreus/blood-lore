@@ -52,7 +52,9 @@ pub enum Error.Kind {
     Internal,
     InvalidArguments,
     InvalidPath,
+    InvalidAddress,
     NotALink,
+    InvalidNodeHierarchy,
     NotSupported,
     NotAuthenticated,
     NotAuthorized,
@@ -79,6 +81,7 @@ pub enum Error.Kind {
     AlreadyExists,
     NotFound,
     AddressNotFound,
+    PayloadNotFound,
     FileNotFound,
     NodeNotFound,
     LayerNotFound,
@@ -89,6 +92,7 @@ pub enum Error.Kind {
     LockNotFound,
     MissingIdentity,
     NoRemote,
+    Oversized,
     ShutDown,
     CallsStillRunning,
     PathIgnored,
@@ -101,7 +105,9 @@ pub fn Error.Kind.from_code(code: i32) -> Error.Kind {
         LORE_ERROR_CODE_INTERNAL => .Internal
         LORE_ERROR_CODE_INVALID_ARGUMENTS => .InvalidArguments
         LORE_ERROR_CODE_INVALID_PATH => .InvalidPath
+        LORE_ERROR_CODE_INVALID_ADDRESS => .InvalidAddress
         LORE_ERROR_CODE_NOT_A_LINK => .NotALink
+        LORE_ERROR_CODE_INVALID_NODE_HIERARCHY => .InvalidNodeHierarchy
         LORE_ERROR_CODE_NOT_SUPPORTED => .NotSupported
         LORE_ERROR_CODE_NOT_AUTHENTICATED => .NotAuthenticated
         LORE_ERROR_CODE_NOT_AUTHORIZED => .NotAuthorized
@@ -128,6 +134,7 @@ pub fn Error.Kind.from_code(code: i32) -> Error.Kind {
         LORE_ERROR_CODE_ALREADY_EXISTS => .AlreadyExists
         LORE_ERROR_CODE_NOT_FOUND => .NotFound
         LORE_ERROR_CODE_ADDRESS_NOT_FOUND => .AddressNotFound
+        LORE_ERROR_CODE_PAYLOAD_NOT_FOUND => .PayloadNotFound
         LORE_ERROR_CODE_FILE_NOT_FOUND => .FileNotFound
         LORE_ERROR_CODE_NODE_NOT_FOUND => .NodeNotFound
         LORE_ERROR_CODE_LAYER_NOT_FOUND => .LayerNotFound
@@ -138,6 +145,7 @@ pub fn Error.Kind.from_code(code: i32) -> Error.Kind {
         LORE_ERROR_CODE_LOCK_NOT_FOUND => .LockNotFound
         LORE_ERROR_CODE_MISSING_IDENTITY => .MissingIdentity
         LORE_ERROR_CODE_NO_REMOTE => .NoRemote
+        LORE_ERROR_CODE_OVERSIZED => .Oversized
         LORE_ERROR_CODE_SHUT_DOWN => .ShutDown
         LORE_ERROR_CODE_CALLS_STILL_RUNNING => .CallsStillRunning
         _ => .Other
