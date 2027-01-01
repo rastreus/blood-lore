@@ -1,6 +1,6 @@
 # Phase 1 foundation
 
-[Phase 0](SPIKE.md) proved the offline workflow. The same spike now calls generated operations on Blood 0.0.30 with Lore 0.16.0 on macOS arm64.
+[Phase 0](SPIKE.md) proved the offline workflow. The same spike now calls generated operations on Blood 0.0.30 with Lore 0.16.0 on macOS arm64. For repository rules and commands see [AGENTS.md](../AGENTS.md); for using `blood-lore` in downstream Blood projects see [skill/SKILL.md](../skill/SKILL.md).
 
 ## Regeneration
 

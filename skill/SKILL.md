@@ -1,0 +1,264 @@
+---
+name: blood-lore
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+---
+
+# Using `blood-lore`
+
+Blood 0.0.30 bindings over Epic Games' Lore 0.16.0 C library (`liblore.dylib`). Requires an Apple silicon Mac (macOS 15+), Xcode Command Line Tools, and Blood 0.0.30. Consumers do not need the `lore` CLI, Rust, Python, or a checkout of `blood-lore`.
+
+Not affiliated with or endorsed by Epic Games.
+
+## When to use it
+
+- **Game assets** (textures, meshes, levels, packed bundles) — the workload Lore was built for.
+- **`bloodshot` outputs** — scene renders, frame sequences, and checkpoints tied to render parameters.
+- **`blood-sound` media** — music files, stems, samples, and their revisions.
+
+## Add the dependency
+
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync):
+
+```sh
+blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
+```
+
+In `package.blood`, external consumers must approve both FFI and the `blood_lore_event` callback:
+
+```blood
+Package {
+    name: "app"
+    entry: "app.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep {
+        name: "lore"
+        source: .Git { url: "https://github.com/rastreus/blood-lore.git", rev: "COMMIT", path: "lore" }
+        allow_ffi: true
+        allow_callbacks: ["blood_lore_event"]
+    }]
+}
+```
+
+The `lore` package itself requests `caps: []`. Add `.Env`, `.Stdio`, and `.Fs` only for what your own program calls.
+
+### Stage `liblore.dylib` beside the binary
+
+Blood 0.0.30 downloads and verifies the archive into the package cache on the first `blood build` (or `blood pkg fetch`), but does **not** copy the dylib beside your binary. Copy it and the two notices into `lib/` next to the output:
+
+```sh
+blood build app.main -o out/app
+lore=${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}/native/b1f3b9f3d4537802c293b9c12e560e23b36fc4b017d056e7763a92441dad60d6
+mkdir -p out/lib
+cp "$lore/lib/liblore.dylib" "$lore/LICENSE.txt" "$lore/THIRD-PARTY-NOTICES.txt" out/lib/
+out/app
+```
+
+Without `out/lib/liblore.dylib`, launch fails with `Library not loaded: @rpath/liblore.dylib`. `blood run` always fails for the same reason because it executes from Blood's cache. Note that Lore creates `~/Library/Application Support/com.epicgames.lore` even for offline repositories; set `HOME` to a scratch directory in tests.
+
+## Core API patterns
+
+Every call requires `lore.Capi` and `lore.Sys`. Provide `lore.Live` once in `main`, and call `lore.shutdown()?` once after all Lore operations finish:
+
+```blood
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { lore.Live } {
+        try {
+            run(".")?
+            lore.shutdown()?
+            0
+        } catch {
+            lore.Error { code, kind, message, trace } => {
+                let err = lore.Error { code, kind, message, trace }
+                std.sys.Stdio.eprintln("$err")
+                1
+            }
+            _ => ?
+        }
+    }
+}
+```
+
+### Create and open (offline-first)
+
+`Repository.Config` defaults to `offline: true` and `StoreLocation.Local`. Pass an explicit `identity` — in Lore 0.16.0, offline commits with `identity: .None` succeed silently without `created-by` metadata.
+
+```blood
+let config = lore.Repository.Config {
+    identity: .Some("artist@studio.invalid")
+    offline: true
+}
+let created = lore.Repository.create(dir, lore.Repository.CreateOptions {
+    name: "assets"
+    description: .Some("Project media")
+    store: .Local
+    config: config.clone()
+})?
+let repo = lore.Repository.open(dir, config)?
+```
+
+`Repository.open` normalizes `dir` to an absolute path, validates the repository with an offline status read, and caches `repo.id`. Every subsequent call pins both `repository_path` and `working_directory` to `repo.path`.
+
+### Stage, unstage, move, and commit
+
+Paths are relative to `repo.path`. Batch files in one call:
+
+```blood
+let staged = repo.stage(["textures/hero.png", "audio/theme.wav"])?
+let _ = repo.unstage(["audio/theme.wav"])?
+let rev = repo.commit("Add hero texture")?
+
+// Track a move already performed on disk:
+std.sys.Fs.rename("${repo.path}/textures/hero.png", "${repo.path}/textures/hero_v2.png")?
+repo.stage_move("textures/hero.png", "textures/hero_v2.png")?
+let moved = repo.commit("Rename hero texture")?
+```
+
+To inspect ignored paths instead of failing with `Error.Kind.PathIgnored`, pass `allow_ignored: true`:
+
+```blood
+let res = repo.stage_with([".", "../outside.txt"], lore.StageOptions {
+    scan: true
+    allow_ignored: true
+})?
+// res.staged holds accepted FileChange entries; res.ignored holds ignored paths.
+```
+
+### Status and history
+
+```blood
+let status = repo.status()?
+let quick = repo.status_with(lore.StatusOptions {
+    paths: ["textures/hero_v2.png"]
+    scan: false
+    count: false
+})?
+
+let recent = repo.history(.Some(5))?
+let filtered = repo.history_with(lore.HistoryOptions {
+    branch: .Some("main")
+    limit: .Some(10)
+    only_branch: true
+    ..lore.HistoryOptions {}
+})?
+for entry in recent {
+    let msg = entry.message() ?? ""
+    let who = entry.creator() ?? ""
+    std.sys.Stdio.eprintln("${entry.number} ${entry.id} $who: $msg")
+}
+```
+
+`history` rejects `.Some(0)` with `InvalidArguments` (Lore treats `0` as unbounded; pass `.None` for full history). `Revision` also exposes `.committer()`, `.timestamp_ms()`, `.parents`, `.branch_id`, and `.metadata: Map<str, MetadataValue>`.
+
+### Provenance commits for generated assets
+
+Record outputs from `bloodshot` or `blood-sound` by writing bytes to the working tree, batch-staging them, and committing with a tool identity and structured provenance in the commit message:
+
+```blood
+fn commit_render(repo: lore.Repository, rel_path: str, bytes: Vec<u8>, scene: str, seed: u64) -> lore.Revision needs {
+    std.sys.Fs, lore.Capi, lore.Sys
+} fails { lore.Error, std.sys.IoError } {
+    std.sys.Fs.write("${repo.path}/$rel_path", bytes)?
+    let _ = repo.stage_with([rel_path.clone()], lore.StageOptions { scan: false, allow_ignored: false })?
+    repo.commit("render: scene=$scene seed=$seed output=$rel_path")?
+}
+```
+
+> **Current limit:** Writing typed custom metadata (`lore_metadata_*`, Slice 4) and committing bytes directly in memory without touching a working tree (Slice 5 / Phase 2 provenance layer) are on the **roadmap** and not yet in the high-level Blood API.
+
+### Remote operations (Slice 2)
+
+For `push` and `clone_from`, set `offline: false`. Create a source repository with its full repository URL as `name`.
+
+```blood
+let config = lore.Repository.Config {
+    identity: .Some("build@studio.invalid")
+    offline: false
+    event_interval_ms: 50
+}
+let source = lore.Repository.create(src_dir, lore.Repository.CreateOptions {
+    name: url.clone()
+    config: config.clone()
+})?
+// After staging and committing on source:
+let sent = source.push()?
+
+lore.configure_logging(lore.LORE_LOG_LEVEL_INFO)?
+let copy = lore.Repository.clone_with(url, dst_dir, lore.Repository.CloneOptions {
+    revision: .Some(lore.RevisionSpecifier.number(1, "main"))
+    config: config.clone()
+}) { update =>
+    match update {
+        .Progress(p) => std.sys.Stdio.eprintln("Cloned ${p.files_cloned}/${p.files_to_clone}")
+        .Log(entry) => std.sys.Stdio.eprintln(entry.message)
+    }
+}?
+let synced = copy.sync_with(lore.SyncOptions {
+    revision: .Some(lore.RevisionSpecifier.latest("main"))
+}) { update =>
+    if update is .Progress(p) {
+        std.sys.Stdio.eprintln("Updated ${p.files_updated}/${p.files_to_update}")
+    }
+}?
+lore.configure_logging(lore.LORE_LOG_LEVEL_NONE)?
+```
+
+Plain variants: `repo.push(options)`, `lore.Repository.clone_from(url, path, options)`, `repo.sync(options)`. `clone_from` / `clone_with` default to online and `StoreLocation.Local`. `sync` honors `repo.config.offline` (useful for switching between local revisions by number, ID, or `latest`).
+
+`RevisionSpecifier` constructors:
+- `RevisionSpecifier.number(2, "main")` -> `main@2` (omit branch for `@2`)
+- `RevisionSpecifier.latest("main")` -> `main@LATEST`
+- `RevisionSpecifier.id(rev.id)` -> full 64-char hex hash
+- `RevisionSpecifier { raw: "main@<prefix>" }` -> passed directly to Lore
+
+### Roadmap (not yet in the high-level Blood API)
+
+Do not document or call these as high-level `lore.*` functions yet:
+
+| Phase / Slice | Scope |
+| --- | --- |
+| Phase 1 Slice 3 | Revision lookup, parent traversal, ranges, diffs, branches, merges |
+| Phase 1 Slice 4 | Writing typed metadata and dependencies (reading `Revision.metadata` works now) |
+| Phase 1 Slice 5 | Revision trees and direct content store access |
+| Phase 1 Slice 6 | Locks, notifications, authentication |
+| Phase 1 Slice 7 | Links, layers, shared-store management, background service, maintenance |
+| Phase 2 | Provenance layer and true in-memory commits (no working tree) |
+
+## Performance guidance
+
+Grounded in how the binding works — measure your own workload before optimizing further:
+
+- **Batch staging over per-file calls.** Each `stage` call opens an OS pipe, marshals arguments in an arena, starts an async Lore call, and drains until `END`. Pass all changed paths in one `repo.stage(paths)` call (or `"."` with `.loreignore`) instead of looping one path at a time.
+- **Control scanning and tree counts.** Pass `StageOptions { scan: false }` when staging explicit known files (such as freshly generated outputs). Pass `StatusOptions { paths, scan: false, count: false }` when you only need staged state or the head revision without scanning the working tree or counting every node.
+- **Reuse `Repository` handles.** `Repository.open` runs an offline status read on every call to validate the path and cache `RepositoryId`. Open once per session and pass the handle around.
+- **Tune `event_interval_ms` and keep callbacks cheap.** Events cross from Lore's worker thread to the caller over an OS pipe via `receive`, and `*_with` invokes your closure on the caller thread as frames are read. Raise `Repository.Config.event_interval_ms` (for example `50`–`250`; `0` lets Lore choose) for large transfers, and never block or run heavy I/O inside the callback — falling behind fills the pipe buffer and stalls Lore's thread. Leave `configure_logging` at `LORE_LOG_LEVEL_NONE` outside diagnostics.
+- **Cap concurrency when needed.** Set `Repository.Config.max_connections` to limit parallel storage connections (`None` uses Lore's default).
+- **Generated content.** Today, write outputs once and batch-stage with `scan: false` per render/export pass. True in-memory commits that skip disk staging are roadmap (Phase 2).
+
+## Error handling
+
+Functions fail with `lore.Error { code: i32, kind: Error.Kind, message: str, trace: Vec<Error.TraceLocation> }`. `code` preserves raw numeric codes from Lore; `err.category()` groups them by registry range; `std.Show` formats the message and trace.
+
+Treat `NothingStaged` and `PathIgnored` as normal control flow rather than crashes:
+
+```blood
+let committed: Option<lore.Revision> = try {
+    .Some(repo.commit("Auto-save")?)
+} catch {
+    lore.Error { kind: .NothingStaged, .. } => .None
+    err => fail err
+}
+```
+
+```blood
+let staged = try {
+    repo.stage(paths)?
+} catch {
+    lore.Error { kind: .PathIgnored, message, .. } => {
+        std.sys.Stdio.eprintln("Skipped ignored input: $message")
+        []
+    }
+    err => fail err
+}
+```
+
+Other `Error.Kind` variants callers commonly handle: `.RepositoryNotFound` (89), `.RepositoryAlreadyExists` (58), `.NoRemote` (111), `.NodeNotFound`, `.Disconnected` / `.NotConnected`, `.BranchAdvanced`, `.Divergent`, `.Conflict`, `.LocalModifications`, `.InvalidArguments`, and `.ShutDown` (193). Avoid swallowing unrelated `lore.Error` variants.

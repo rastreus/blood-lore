@@ -6,6 +6,8 @@ Blood bindings for Lore, the version control system from Epic Games. They call L
 
 The [Phase 1 bindings](docs/PHASE1.md) provide generated raw C declarations, a repackaged native archive, and the Slice 1 core Blood API (errors, hardened event pump, IDs/metadata, repository create/open, stage/unstage/stage_move, commit, status, history). Slice 2 adds push, clone, sync, revision specifiers and caller-thread progress and log callbacks. The Phase 0 spike remains intact.
 
+For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
+
 ## Pins
 
 | | Version | Where |
@@ -110,6 +112,8 @@ Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` o
 - `examples/quickstart/`: end-to-end walkthrough of the Slice 1 API.
 - `tests/integration/`: native real-library integration suite (workaround while `blood test --engine native` cannot stage `liblore.dylib` beside its cached runtime dylib).
 - `spike/`: the Phase 0 program.
+- `skill/SKILL.md`: agent skill for consuming `blood-lore` in other Blood projects.
+- `AGENTS.md`: guide for agents working in this repository.
 - `docs/SPIKE.md`: what the spike found, and the shape it recommends for Phase 1.
 - `docs/PHASE1.md`: generated declarations, repackaged archive, Slice 1 and 2 API notes and Slice 3 handoff.
 - `fetch-lore.sh`: rebuilds the Blood native archive in `build/` from Lore's release and installs it under `lore/vendor/`, which supplies the generator's header and the library the scripts copy beside each program. Both directories are ignored.

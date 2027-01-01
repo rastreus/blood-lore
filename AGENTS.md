@@ -1,12 +1,83 @@
 # Working in blood-lore
 
-Blood 0.0.30 bindings for Lore 0.16.0. Read [docs/SPIKE.md](docs/SPIKE.md) first. `README.md` has the commands.
+Blood 0.0.30 bindings for Lore 0.16.0. Read [docs/SPIKE.md](docs/SPIKE.md) and [docs/PHASE1.md](docs/PHASE1.md) before changing `lore/`. For using `blood-lore` in another Blood project, see [skill/SKILL.md](skill/SKILL.md).
 
-- Call Lore through its C API. Never run the `lore` command, and add no C source or shims.
-- `lore/vendor/include/lore.h` is the authority. Blood can't check a foreign declaration against it, so take sizes, offsets and event tags from clang, and add each new struct to `lore/capi_tests.blood`.
-- Spell out padding. Lore requires every byte of an argument struct to be zeroed.
-- Keep the packages free of `std.Unsafe`.
-- An event and everything it points to is gone when the callback returns. Copy inside `receive`, and do nothing slow there.
-- A status of 0 doesn't mean every path was found. Look for `PATH_IGNORE`.
-- Never commit `lore/vendor/` or `build/`.
-- Run the spike after any change to `lore/`, and quote what it printed.
+## What this project is (and is not)
+
+- Direct Blood bindings over Epic Games' Lore C library (`liblore.dylib` / `lore.h`) via `extern service` and `@c_fn`.
+- **Not** a port of Lore, **never** shells out to the `lore` CLI, adds **no** C source or shims, and uses **no** `std.Unsafe`.
+- **Not** affiliated with or endorsed by Epic Games.
+- Mirrors [lore-swift](https://github.com/mattt/lore-swift)'s API coverage idiomatically in Blood: linear pipe-based `Pump`, `fails { lore.Error }`, and offline-first defaults.
+- Supported platform: Apple silicon Mac (`macos-arm64`), macOS 15+, Xcode Command Line Tools (`clang`), Python 3.9+, Blood 0.0.30.
+
+## Version pins
+
+| Component | Version | Where pinned | Digest / tag |
+| --- | --- | --- | --- |
+| Blood | `0.0.30` | `workspace.blood` | `toolchain: "0.0.30"` |
+| Lore repackaged archive | `0.16.0` | `lore/package.blood` (`ffi.archives`) | tag `liblore-v0.16.0`, SHA-256 `b1f3b9f3d4537802c293b9c12e560e23b36fc4b017d056e7763a92441dad60d6` |
+| Lore upstream release | `0.16.0` | `fetch-lore.sh` | SHA-256 `e9fed72e4d3fac85137971aabc8f3db59d1971633954ef63698f5479dc7790cf` |
+| `loreserver` (optional local test) | `0.16.0` | `test-server.py` | SHA-256 `d1b34e49ed2e888c38aae05e5e8bb8139525ecf2682195aed9a57041a66bf0ce` |
+
+## Layout
+
+- `lore/` — the published package:
+  - Generated (do not edit): `capi.blood` (356 functions, 424 constants), `capi_tests.blood` (524 struct layout checks).
+  - Hand-written: `package.blood`, `library.blood`, `error.blood`, `events.blood`, `text.blood`, `call.blood`, `ids.blood`, `types.blood`, `decode.blood`, `repository.blood`, `remote.blood`.
+  - Unit tests (VM): `*_tests.blood` (`capi_tests.blood`, `spike_layout_tests.blood`, `error_tests.blood`, `ids_tests.blood`, `decode_tests.blood`, `remote_tests.blood`).
+  - Ignored local vendor directory: `lore/vendor/` (header for `tools/generate.py`, dylib copied beside built binaries by repo scripts).
+- `tools/` — `generate.py` (clang JSON AST and record layouts -> `lore/capi.blood` + `lore/capi_tests.blood`), `repack.py` (normalizes upstream tarball into `lib/`, `include/`, notices).
+- `examples/quickstart/` + `examples/quickstart.sh` — end-to-end Slice 1 walkthrough.
+- `tests/integration/` (`main.blood`, `server.blood`) + `test-native.sh` + `test-server.py` — real-library native integration suite and optional loopback server harness.
+- `spike/` + `spike.sh` — Phase 0 spike (kept intact as a smoke test).
+- `skill/SKILL.md` — agent skill for consuming `blood-lore` in downstream Blood projects.
+- `docs/SPIKE.md`, `docs/PHASE1.md` — architecture, verified Lore behaviors, API notes, and slice handoffs.
+- `fetch-lore.sh` — downloads, verifies, repacks into `build/`, and installs `lore/vendor/`.
+- `build/` — ignored outputs, repacked archive, and scratch directories.
+
+## Commands
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+sh fetch-lore.sh                               # once, and when the Lore pin moves
+python3 tools/generate.py --check              # omit --check to regenerate capi.blood & capi_tests.blood
+blood check lore spike quickstart integration
+blood lint lore spike quickstart integration
+blood test lore --engine vm                    # ABI layouts, errors, IDs, decoders, remote helpers
+sh spike.sh                                    # Phase 0 spike
+sh examples/quickstart.sh                      # Slice 1 walkthrough
+sh test-native.sh                              # real-library integration suite
+```
+
+Optional loopback server test (never downloads the server): place `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its path, then run `python3 test-server.py`.
+
+### Native test caveat
+
+`blood test lore --engine native` does **not** work in Blood 0.0.30. The test runner links a cached `libblood_rt_dev.dylib` referencing `@rpath/liblore.dylib` without staging `lib/liblore.dylib` beside it, and `DYLD_LIBRARY_PATH` / `DYLD_FALLBACK_LIBRARY_PATH` do not propagate reliably into dyld lookup. Run pure/ABI tests with `blood test lore --engine vm`, and real-library tests with `sh test-native.sh` (which builds `tests/integration/` and copies `liblore.dylib` into `build/lib/`).
+
+## Laws you must not break
+
+- **Never replace a published `liblore` release asset.** Older commits pin its SHA-256 in `lore/package.blood`. For a new Lore version, run `fetch-lore.sh`, publish the repacked archive under a new release tag, and update `url` and `sha256` together.
+- **Never hand-edit `lore/capi.blood` or `lore/capi_tests.blood`.** `lore/vendor/include/lore.h` is the authority. Change `tools/generate.py` and regenerate so `python3 tools/generate.py --check` stays clean.
+- **Never commit `lore/vendor/`, `build/`, or `.blood/`.**
+- **No C source or shims, no `lore` CLI calls, no `std.Unsafe`.**
+- **Zero every byte of argument structs.** Spell out padding and initialize with `..Struct {}` — Lore rejects non-zero padding bytes.
+- **Copy everything inside `receive` and do nothing slow there.** An event and every pointer inside it expires when `blood_lore_event` returns (`lore/events.blood`). Extend `texts_at` (and blob/trace copying) before reading new pointer-bearing events. For future APIs that lend bytes (`lore_bytes_t` / `lore_bytes_mut_t`), keep those buffers stationary until `COMPLETE`.
+- **Add new struct layout checks to `lore/capi_tests.blood` via `tools/generate.py`.** Blood cannot verify foreign declarations against `lore.h`.
+
+## Traps already paid for
+
+- **`working_directory` pinning and `PathIgnored`.** Lore resolves relative paths against the process cwd unless `working_directory` is set. `build_globals` (`lore/call.blood`) pins both `repository_path` and `working_directory` to the normalized absolute `repo.path`. Missing paths fail inside Lore (`code -1`, `Invalid path`). Paths outside the repository return status `0` plus `LORE_EVENT_PATH_IGNORE`; `Repository.stage` turns that into `Error.Kind.PathIgnored` (call `stage_with` with `allow_ignored: true` to inspect `StageResult.ignored` instead).
+- **Consumer `allow_ffi` + `allow_callbacks`.** In-workspace packages (`spike`, `quickstart`, `integration`) only need `allow_ffi: true`. External Git consumers must declare both `allow_ffi: true` and `allow_callbacks: ["blood_lore_event"]`, or `blood pkg lock` rejects `lore`.
+- **Dylib beside the binary (and `blood run`).** `lore/package.blood` links `-Wl,-rpath,@loader_path/lib`, and Blood 0.0.30 does not copy dylibs from `ffi.archives` beside built binaries. Every runnable binary aborts with `Library not loaded: @rpath/liblore.dylib` unless `lib/liblore.dylib` is copied beside it. `blood run` always fails for the same reason.
+- **Identity-less commits succeed silently.** In an offline repository, Lore 0.16.0 commits with `identity: .None` without failing with `MissingIdentity` (110) — the commit simply has no `created-by` metadata.
+- **Per-user directory under `HOME`.** Lore creates `~/Library/Application Support/com.epicgames.lore` even for offline `.Local` repositories. Repo scripts isolate `HOME` inside `build/scratch/`.
+- **Naming and lifecycle.** Blood 0.0.30 rejected `Repository.clone` with `not_built_yet: ownership`, so the method is `Repository.clone_from` (and `clone_with`). Call `lore.shutdown()` at most once after all calls finish; later calls fail with `Error.Kind.ShutDown` (193).
+
+## Verification before calling work done
+
+1. Run every command in [Commands](#commands) above (do not weaken any test or check).
+2. Run `sh spike.sh` after any change to `lore/` and quote what it printed in your report.
+3. Run `python3 test-server.py` if the pinned `loreserver` archive is available locally; otherwise report it as pending.
+4. Check `git status` — confirm no `lore/vendor/`, `build/`, or `.blood/` files are staged or untracked.
+5. Commit by explicit path; do not push unless asked.
