@@ -131,4 +131,4 @@ It is simple, and has costs:
 
 **Cancelling.** 0.16.0 has cancel tokens, but many functions say they don't take one yet. Add cancelling per function, and still wait for `END` afterwards.
 
-**Shipping.** Publish Lore's library repackaged with `lib/` and `include/` directories and its notices, so `ffi.archives` can fetch it. Until then a project can't depend on `lore` by URL, because `lore/vendor/` isn't committed.
+**Shipping.** Publish Lore's library repackaged with `lib/` and `include/` directories and its notices, so `ffi.archives` can fetch it. Until then a project can't depend on `lore` by URL, because `lore/vendor/` isn't committed. (Since done: see [PHASE1.md](PHASE1.md#native-archive).)

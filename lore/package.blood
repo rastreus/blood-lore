@@ -13,8 +13,12 @@ Package {
         ]
         macos: Link {
             libs: ["lore"]
-            lib_dirs: ["vendor/lib"]
             ld_flags: ["-Wl,-rpath,@loader_path/lib"]
         }
+        archives: [Archive {
+            target: "macos-arm64"
+            url: "https://github.com/rastreus/blood-lore/releases/download/liblore-v0.16.0/blood-liblore-v0.16.0-aarch64-apple-darwin.tar.gz"
+            sha256: "b1f3b9f3d4537802c293b9c12e560e23b36fc4b017d056e7763a92441dad60d6"
+        }]
     }
 }

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Fetch the pinned Lore C library and header into lore/vendor, where the lore package links it. Nothing here is committed.
+# Fetch the pinned Lore C library and header into lore/vendor, for the generator and for running programs built here.
+# Linking uses the published archive pinned in lore/package.blood. Nothing here is committed.
 # The digest is the one GitHub publishes for the release asset.
 set -eu
 cd "$(dirname "$0")"
@@ -15,7 +16,7 @@ mkdir "$work/out"
 curl -fsSL "$url" -o "$work/$asset"
 echo "$sha256  $work/$asset" | shasum -a 256 -c - >/dev/null
 tar -xzf "$work/$asset" -C "$work/out"
-# Install from the same archive that a future ffi.archives entry will fetch.
+# Rebuild the archive that ffi.archives in lore/package.blood pins, and install from it.
 package="blood-$asset"
 python3 tools/repack.py "$work/out" "$work/$package"
 mkdir -p build "$work/vendor"
@@ -25,3 +26,6 @@ rm -rf lore/vendor
 mv "$work/vendor" lore/vendor
 echo "fetch-lore: Lore $version in lore/vendor"
 shasum -a 256 "build/$package"
+# Another zlib could compress the same files differently, so a different digest is worth a look but isn't an error
+grep -q "$(shasum -a 256 "build/$package" | cut -d" " -f1)" lore/package.blood ||
+    echo "fetch-lore: that digest isn't the one pinned in lore/package.blood" >&2

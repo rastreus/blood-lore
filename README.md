@@ -11,13 +11,56 @@ The [Phase 1 bindings](docs/PHASE1.md) provide generated raw C declarations, a r
 | | Version | Where |
 | --- | --- | --- |
 | [Blood](https://blood-lang.org) | 0.0.30 | `workspace.blood` |
-| Lore | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
+| Lore, repackaged for Blood | 0.16.0 | `ffi.archives` in `lore/package.blood`, by SHA-256 |
+| Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
 
 [lore-swift](https://github.com/mattt/lore-swift), which covers nearly all of the C API, is the implementation to mirror.
 
+## Use it from another project
+
+You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools and Blood 0.0.30. You don't need this repository checked out, Python, or the `lore` command.
+
+Add the package by Git URL. `COMMIT` is a full commit SHA from this repository, no older than the one that added `ffi.archives`:
+
+```sh
+blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
+```
+
+That writes this dependency to `package.blood` and the commit and content hash to `package.lock`:
+
+```blood
+Dep {
+    name: "lore"
+    source: .Git { url: "https://github.com/rastreus/blood-lore.git", rev: "COMMIT", path: "lore" }
+    allow_ffi: true
+    allow_callbacks: ["blood_lore_event"]
+}
+```
+
+`allow_ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. In your `main`, `provide { lore.Live }` and call the API as [examples/quickstart/main.blood](examples/quickstart/main.blood) does. That program needs `caps: [.Env, .Stdio, .Fs]` in its own manifest.
+
+Blood links Lore's library but doesn't copy it, and the program looks for it in `lib/` beside itself. Copy it there after building:
+
+```sh
+blood build app.main -o out/app
+lore=${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}/native/b1f3b9f3d4537802c293b9c12e560e23b36fc4b017d056e7763a92441dad60d6
+mkdir -p out/lib
+cp "$lore/lib/liblore.dylib" "$lore/LICENSE.txt" "$lore/THIRD-PARTY-NOTICES.txt" out/lib/
+out/app
+```
+
+Without that copy the program stops with `Library not loaded: @rpath/liblore.dylib`. `blood run` always stops there, because it builds into Blood's cache. Ship the two notices with the library.
+
+| Command | What it fetches |
+| --- | --- |
+| `blood pkg add`, `blood pkg lock` | This repository, from Git. Not Lore's library. |
+| `blood check` | Nothing more. |
+| the first `blood build`, or `blood pkg fetch` | The 21 MB archive from this repository's `liblore-v0.16.0` release, checked against the SHA-256 in `lore/package.blood`. |
+| later builds, in any project | Nothing. The archive is cached by its digest. |
+
 ## Build and run
 
-You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools, Python 3.9+ and Blood 0.0.30. The first run downloads Lore's 21 MB library from its GitHub release. You don't need Rust, a Lore server or the `lore` command.
+You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools, Python 3.9+ and Blood 0.0.30. The first run downloads two 21 MB archives: Lore's own release, which `fetch-lore.sh` unpacks into `lore/vendor/`, and the repackaged one pinned in `lore/package.blood`, which Blood links. You don't need Rust, a Lore server or the `lore` command.
 
 ```sh
 sh examples/quickstart.sh
@@ -45,7 +88,7 @@ sh test-native.sh                              # real-library integration suite
 - `spike/`: the Phase 0 program.
 - `docs/SPIKE.md`: what the spike found, and the shape it recommends for Phase 1.
 - `docs/PHASE1.md`: generated declarations, repackaged archive, Slice 1 API notes, and Slice 2 handoff.
-- `fetch-lore.sh`: builds a Blood native archive in `build/` and installs it under `lore/vendor/`. Both directories are ignored. Git URL consumers still need a published archive and manifest pin.
+- `fetch-lore.sh`: rebuilds the Blood native archive in `build/` from Lore's release and installs it under `lore/vendor/`, which supplies the generator's header and the library the scripts copy beside each program. Both directories are ignored.
 
 ## Plan
 

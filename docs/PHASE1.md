@@ -40,7 +40,24 @@ LICENSE.txt
 THIRD-PARTY-NOTICES.txt
 ```
 
-The script prints the SHA-256 of `build/blood-liblore-v0.16.0-aarch64-apple-darwin.tar.gz`. For Git URL consumption, publish that file over HTTPS and pin the published archive's digest in `ffi.archives` for macOS arm64. Replace the local `vendor/lib` search path when switching to archive resolution. Test a clean external consumer with `allow_ffi: true` and the callback permissions it needs. The executable still needs the dylib in a sibling `lib/` directory at runtime. Ship both notices with it.
+The script prints the SHA-256 of `build/blood-liblore-v0.16.0-aarch64-apple-darwin.tar.gz` and says so if it isn't the pinned one. `lore/package.blood` pins the published copy of that file:
+
+```blood
+archives: [Archive {
+    target: "macos-arm64"
+    url: "https://github.com/rastreus/blood-lore/releases/download/liblore-v0.16.0/blood-liblore-v0.16.0-aarch64-apple-darwin.tar.gz"
+    sha256: "b1f3b9f3d4537802c293b9c12e560e23b36fc4b017d056e7763a92441dad60d6"
+}]
+```
+
+What Blood 0.0.30 does with it:
+
+- `blood pkg lock` and `blood check` don't touch the archive. The first `blood build` downloads it, or `blood pkg fetch` does so ahead of time. It lands in `native/<sha256>/` in the package cache, and later builds in any project reuse it.
+- The pin applies to builds in this repository too. Once a package declares `archives`, Blood won't link without the archive, even if `lib_dirs` names a directory that has the library. So `lib_dirs: ["vendor/lib"]` is gone: it did nothing here, and made the linker warn about a missing directory in every consumer.
+- `lore/vendor/` still supplies the header for `tools/generate.py` and the library that `spike.sh`, `examples/quickstart.sh` and `test-native.sh` copy beside the programs they build.
+- Blood doesn't copy the library beside a program it builds. A consumer copies it from the package cache, with both notices: see [the README](../README.md#use-it-from-another-project). `blood run` can't work for the same reason. Blood could fix both by copying the dylibs from a package's `archives` into `lib/` beside its output.
+
+When the Lore version moves, run `fetch-lore.sh`, publish the new file from `build/` under a new release tag, then change `url` and `sha256` together. Never replace a published file: older commits still pin its digest.
 
 The offline spike exercises eight symbols. Layout checks and symbol coverage alone do not verify the behavior of other calls.
 
