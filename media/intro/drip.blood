@@ -1,0 +1,148 @@
+/// The drip: make_anim.py's animation, constant for constant, drawn as vectors at the film's own size.
+/// A drop forms above the orbit mark, falls, and lands as the drop at its centre. Frame 125 is frame 0.
+/// Geometry is docs/logo.svg's. The unit here is the logo's, with the middle of the mark at (0, 0).
+namespace bloodshot.bloodlore
+
+priv const VIEW: f32 = 320.0
+priv const ORBIT: str = "M66.66 -34.29A100 46 0 1 1 -66.66 -34.29A72 51 0 1 0 66.66 -34.29Z"
+priv const DROP: str = "M-2.98 -45.82A3.62 3.62 0 0 1 2.98 -45.82L23.45 -16.20A28.5 28.5 0 1 1 -23.45 -16.20Z"
+/// Corners of a ripple's ring.
+priv const RING: u64 = 192
+
+/// Where a mark stands: its middle, and points to the logo's unit.
+@derive(Copy)
+pub struct Place {
+    pub x: f32
+    pub y: f32
+    pub k: f32
+}
+
+pub struct Logo {
+    pub arms: Vec<bloodshot.SvgDocument>
+    pub drop: bloodshot.SvgDocument
+}
+
+priv fn figure(d: str, turn: u64) -> bloodshot.SvgDocument fails { bloodshot.Error } {
+    bloodshot.parse_svg("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-160 -160 320 320\"><path d=\"$d\" fill=\"#ffffff\" transform=\"rotate($turn)\"/></svg>")?
+}
+
+pub fn logo() -> Logo fails { bloodshot.Error } {
+    Logo { arms: [figure(ORBIT, 0)?, figure(ORBIT, 120)?, figure(ORBIT, 240)?], drop: figure(DROP, 0)? }
+}
+
+priv fn lerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+
+priv fn ease_out(u: f32) -> f32 { 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u) }
+
+/// Between two colours as an SVG renderer mixes them: in sRGB, rounded to the byte.
+priv fn blend(a: [f32; 3], b: [f32; 3], u: f32) -> ui.Color {
+    let c: [u8; 3] = [0u8, 0u8, 0u8]
+    for i in 0u64..3 { c[i] = std.f32.floor(lerp(a[i], b[i], ui.clamp01(u)) + 0.5).to_u8() }
+    ui.Color.srgb(c[0], c[1], c[2], 1.0)
+}
+
+priv const GROUND: [f32; 3] = [14.0, 14.0, 14.0]
+priv const CREAM: [f32; 3] = [243.0, 239.0, 232.0]
+priv const RED: [f32; 3] = [220.0, 31.0, 58.0]
+
+/// One figure of the logo, `dy` units down and scaled about the mark's own middle.
+priv fn stamp(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, doc: bloodshot.SvgDocument, p: Place, dy: f32, sx: f32, sy: f32, ink: ui.Color) {
+    let w = VIEW * p.k * sx
+    let h = VIEW * p.k * sy
+    let rect = ui.Rect.new(p.x - w * 0.5, p.y + dy * p.k - h * 0.5, w, h)
+    let style = bloodshot.SvgStyle { rect, preserve_aspect: false, tolerance: 0.01, tint: .Some(ink) }
+    // A painter cannot fail. A figure that was not drawn counts as dropped, and `verify` refuses the film.
+    try { bloodshot.draw_svg(mut v, mut stage, doc, style)? } catch { _ => { stage.dropped += 1 } }
+}
+
+priv fn ring(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, p: Place, r: f32, width: f32, ink: ui.Color, blend: bloodshot.gpu.LayerBlend) {
+    let a = (r - width * 0.5) * p.k
+    let b = (r + width * 0.5) * p.k
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { blend })
+    for i in 0u64..RING {
+        let t0 = i.to_f32() * 6.2831853 / RING.to_f32()
+        let t1 = ((i + 1) % RING).to_f32() * 6.2831853 / RING.to_f32()
+        let (c0, s0, c1, s1) = (std.f32.cos(t0), std.f32.sin(t0), std.f32.cos(t1), std.f32.sin(t1))
+        stage.tri(ui.engine.tri_solid(p.x + a * c0, p.y + a * s0, p.x + b * c0, p.y + b * s0, p.x + b * c1, p.y + b * s1,
+            ink, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+        stage.tri(ui.engine.tri_solid(p.x + a * c0, p.y + a * s0, p.x + b * c1, p.y + b * s1, p.x + a * c1, p.y + a * s1,
+            ink, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC))
+    }
+    stage.layer_end(v)
+}
+
+/// A ripple `alpha` strong over the ground and the lit arms. Bloodshot mixes alpha in linear light and the animation in sRGB, so
+/// the mixed colours are laid down whole: the ground's where it is lighter than what is there, then the arms' where it is darker.
+priv fn ripple(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, p: Place, r: f32, width: f32, ink: [f32; 3], alpha: f32, light: f32) {
+    let arm: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..3 { arm[i] = lerp(GROUND[i], CREAM[i], light) }
+    ring(mut stage, v, p, r, width, blend(GROUND, ink, alpha), bloodshot.gpu.LayerBlend.Lighten)
+    ring(mut stage, v, p, r, width, blend(arm, ink, alpha), bloodshot.gpu.LayerBlend.Darken)
+}
+
+/// The mark at rest, with the arms and the drop that have arrived.
+pub fn Logo.mark(l: Logo, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, p: Place, arms: [bool; 3], drop: bool) {
+    for i in 0u64..3 {
+        if arms[i] { stamp(mut stage, mut v, l.arms[i], p, 0.0, 1.0, 1.0, blend(GROUND, CREAM, 1.0)) }
+    }
+    if drop { stamp(mut stage, mut v, l.drop, p, 0.0, 1.0, 1.0, blend(GROUND, RED, 1.0)) }
+}
+
+/// The squash and recovery of the landing, a fifth of the settling apart.
+priv fn keys(u: f32, at: [f32; 5], to: [f32; 5]) -> f32 {
+    for i in 0u64..4 {
+        if u <= at[i + 1] { return lerp(to[i], to[i + 1], (u - at[i]) / (at[i + 1] - at[i])) }
+    }
+    to[4]
+}
+
+pub fn Logo.drip(l: Logo, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, p: Place, f: u64) {
+    let t = f.to_f32()
+    let red = blend(GROUND, RED, 1.0)
+    // The orbit waits at just over half light, lights on the landing, and goes back.
+    let light: f32 = 0.55
+    let swell: f32 = 1.0
+    if f >= 63 && f < 73 {
+        let u = (t - 63.0) / 9.0
+        light = lerp(0.55, 1.0, ease_out(u))
+        swell = 1.0 + 0.03 * std.f32.sin(u * 3.14159265)
+    } else if f >= 73 {
+        light = if f <= 103 { 1.0 } else { lerp(1.0, 0.55, (t - 103.0) / 22.0) }
+    }
+    for i in 0u64..3 { stamp(mut stage, mut v, l.arms[i], p, 0.0, swell, swell, blend(GROUND, CREAM, light)) }
+    if f <= 29 {
+        let u = t / 29.0
+        let s = lerp(0.30, 0.52, ease_out(u))
+        stamp(mut stage, mut v, l.drop, p, -118.0 + 3.0 * u, s, s * (1.0 + 0.06 * std.f32.sin(u * 3.14159265)), red)
+    } else if f <= 44 {
+        let u = (t - 30.0) / 14.0
+        stamp(mut stage, mut v, l.drop, p, -115.0 + 10.0 * u, 0.52 * lerp(1.0, 0.78, u), 0.52 * lerp(1.0, 1.45, u), red)
+    } else if f <= 62 {
+        let u = (t - 45.0) / 17.0
+        let s = lerp(0.52, 0.85, u)
+        stamp(mut stage, mut v, l.drop, p, -105.0 + 103.0 * u * u, s * lerp(0.78, 0.95, u), s * lerp(1.45, 1.15, u), red)
+    } else if f <= 110 {
+        if f <= 92 {
+            let u = (t - 63.0) / 29.0
+            ripple(mut stage, v, p, 8.0 + 122.0 * ease_out(u), 1.0 + 5.0 * (1.0 - u), RED, 0.75 * (1.0 - u), light)
+            if f >= 67 {
+                let w = (t - 67.0) / 29.0
+                ripple(mut stage, v, p, 8.0 + 122.0 * ease_out(w), 1.0 + 3.0 * (1.0 - w), CREAM, 0.35 * (1.0 - w), light)
+            }
+        }
+        let u = ui.clamp01((t - 63.0) / 21.0)
+        let base = lerp(0.9, 1.0, u)
+        let sx = keys(u, [0.0, 0.3, 0.55, 0.8, 1.0], [1.25, 0.92, 1.04, 0.99, 1.0])
+        let sy = keys(u, [0.0, 0.3, 0.55, 0.8, 1.0], [0.62, 1.14, 0.95, 1.03, 1.0])
+        // In a layer, to lie above the ripples.
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+        stamp(mut stage, mut v, l.drop, p, 0.0, base * sx, base * sy, red)
+        stage.layer_end(v)
+    } else {
+        // The seam: the landed drop goes out while the next one forms.
+        let left = 1.0 - (t - 110.0) / 11.0
+        if left > 0.0 { stamp(mut stage, mut v, l.drop, p, 0.0, 1.0, 1.0, blend(GROUND, RED, left)) }
+        let s = 0.30 * ease_out((t - 110.0) / 15.0)
+        if s > 0.01 { stamp(mut stage, mut v, l.drop, p, -118.0, s, s, red) }
+    }
+}

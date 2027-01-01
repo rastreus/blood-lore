@@ -1,0 +1,139 @@
+/// The blood-lore introduction: type on black, cut hard, between two falls of the same drop.
+/// Nothing here is a still. `cut.blood` holds the words, their places and their frames; this file sets and draws them.
+namespace bloodshot.bloodlore
+
+priv const SERIF: u8 = 16u8
+priv const SANS: u8 = 17u8
+priv const SERIF_FILE: str = "/System/Library/Fonts/Supplemental/Bodoni 72.ttc#BodoniSvtyTwoITCTT-Bold"
+priv const SANS_FILE: str = "/System/Library/Fonts/HelveticaNeue.ttc#HelveticaNeue-CondensedBold"
+/// The drip fills the height of the frame.
+priv const CENTRE: Place = Place { x: 480.0, y: 270.0, k: 1.6875 }
+
+priv const LINE_TRIS: u64 = 4096
+
+priv fn at(frame: u64) -> u64 { frame * 1_000_000_000 / FPS }
+
+priv fn colour(ink: u64) -> ui.Color { if ink == 1 { blend(GROUND, RED, 1.0) } else { blend(GROUND, CREAM, 1.0) } }
+
+/// Set to its cap height, then squeezed until the ink is exactly as wide as its block. A label without a width keeps the face's own.
+priv fn set(b: Block) -> bloodshot.DisplayLine needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let slot = if b.face == 1 { SANS } else { SERIF }
+    let em = bloodshot.exact_font_metrics(1000.0, slot).cap_height / 1000.0
+    let size_pt = b.cap / em
+    // Shaped at its own size, and never past 320 points, where a long word would overrun its layer.
+    let face = bloodshot.DisplayFace {
+        slot, size_pt, tracking_em: if b.face == 1 { 0.02 } else { 0.0 }, shape_scale: .Some(std.num.max<f32>(size_pt / 320.0, 1.0))
+    }
+    // Bodoni's word space closes up under the squeeze, so the serif is set with two.
+    let text = if b.face == 1 { b.text.clone() } else { b.text.replace(" ", "  ") }
+    let free = bloodshot.DisplayLine.shape(text, face)?
+    if b.w <= 0.0 { return free }
+    bloodshot.DisplayLine.shape(text, bloodshot.DisplayFace { squeeze: b.w / (free.ink.ir - free.ink.il), ..face })?
+}
+
+pub struct Film {
+    pub lines: Vec<bloodshot.DisplayLine>
+    pub logo: Logo
+}
+
+priv fn Film.card(r: Film, shot: u64, age: u64, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+    for i in 0..BOXES.len {
+        let b = BOXES[i]
+        if b.shot != shot || age < b.at { continue }
+        // A bar reads out in steps, two frames each.
+        let since = (age - b.at) / 2 * 2 + 2
+        let w = if since < b.grow { b.w * since.to_f32() / b.grow.to_f32() } else { b.w }
+        let ink = colour(b.ink)
+        let spec = if b.border > 0.0 { bloodshot.PanelSpec { border: ink, border_w: b.border } } else { bloodshot.PanelSpec { fill: ink } }
+        let _ = bloodshot.draw_panel(mut v, "box$i", ui.Rect.new(b.x, b.y, w, b.h), spec)
+    }
+    for i in 0..MARKS.len {
+        let m = MARKS[i]
+        if m.shot != shot { continue }
+        r.logo.mark(mut stage, mut v, Place { x: m.x, y: m.y, k: m.k }, [age >= m.arm0, age >= m.arm1, age >= m.arm2], age >= m.drop)
+    }
+    for i in 0..BLOCKS.len {
+        let b = BLOCKS[i]
+        if b.shot != shot || age < b.at { continue }
+        let ink = r.lines[i].ink
+        let w = ink.ir - ink.il
+        let left = b.x - ink.il - w * 0.5 * b.align.to_f32()
+        stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+        r.lines[i].draw(mut stage, bloodshot.DisplaySpot { x: left, y: b.y + b.cap, align: 0.0, ink: colour(b.ink) })
+        stage.layer_end(v)
+    }
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let f = sample.frame
+        // Full-size outlines overrun one upload of 4,096 triangles, so every line has a layer, and an upload, of its own.
+        stage.layered_tri_limit = .Some(LINE_TRIS * BLOCKS.len)
+        let style = v.style(ui.Style { bg: .Some(blend(GROUND, GROUND, 0.0)) })
+        v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            for i in 0..SHOTS.len {
+                let s = SHOTS[i]
+                if f < s.first || f >= s.last { continue }
+                if s.drip { r.logo.drip(mut stage, mut v, CENTRE, f - s.first) } else { r.card(i, f - s.first, mut stage, mut v) }
+            }
+        }
+    }
+}
+
+priv fn scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.Host, bloodshot.TextHost } fails { bloodshot.Error } {
+    if !bloodshot.register_font_file(SERIF_FILE, SERIF) || !bloodshot.register_font_file(SANS_FILE, SANS) {
+        fail bloodshot.err(.Io, "Bodoni 72 Bold and Helvetica Neue Condensed Bold are macOS faces, and one is missing")
+    }
+    let cuts: Vec<u64> = []
+    let holds: Vec<bloodshot.Span> = []
+    let seq = bloodshot.Seq.new()
+    for i in 0..SHOTS.len {
+        let s = SHOTS[i]
+        seq.seek(at(s.first))
+        let _ = seq.beat(s.name)
+        if s.first > 0 { cuts.push(at(s.first)) }
+        if s.last < FRAMES { cuts.push(at(s.last)) }
+        if !s.drip { holds.push(bloodshot.Span.new(at(s.first), at(s.last))) }
+        // Each thing that cuts in during a card is a cut of its own.
+        for j in 0..BLOCKS.len {
+            if BLOCKS[j].shot == i && BLOCKS[j].at > 0 && (j == 0 || BLOCKS[j - 1].shot != i || BLOCKS[j - 1].at != BLOCKS[j].at) {
+                cuts.push(at(s.first + BLOCKS[j].at))
+            }
+        }
+    }
+    cuts.sort()
+    seq.seek(at(FRAMES))
+    let lines: Vec<bloodshot.DisplayLine> = []
+    for i in 0..BLOCKS.len { lines.push(set(BLOCKS[i])?) }
+    let hd = bloodshot.CanvasSpec.hd1080p60()
+    bloodshot.Scene<Film> {
+        title: "blood-lore", duration_ns: at(FRAMES), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(FPS.to_u32()), shutter_deg: bloodshot.ShutterDeg(0u16), ..hd }
+        rig: Film { lines: move lines, logo: logo()? }
+        fonts: [
+            bloodshot.FontSpec { slot: SERIF, spec: "BodoniSvtyTwoITCTT-Bold" }
+            bloodshot.FontSpec { slot: SANS, spec: "HelveticaNeue-CondensedBold" }
+        ]
+        cuts, holds, audio: []
+    }
+}
+
+priv fn film(move params: bloodshot.FilmParams) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} fails { bloodshot.Error } {
+    params.apply_cli_overrides()?
+    let .Some(opts) = params.finish()? else { return 0u8 }
+    bloodshot.run_scene_cli(scene()?, opts)
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try { film(move params)? } catch {
+            e => {
+                std.sys.Stdio.eprintln(e.detail)
+                1u8
+            }
+        }
+    }
+}
