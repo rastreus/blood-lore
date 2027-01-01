@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e0e0e">
+  <title>blood-lore: version big files from Blood</title>
+  <meta name="description" content="Blood bindings for Lore, the open source version control system for code and large binary assets.">
+  <link rel="canonical" href="https://rastreus.com/blood-lore/">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/plain" href="llms.txt" title="blood-lore for agents">
+  <link rel="stylesheet" href="site.css">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="blood-lore: version big files from Blood">
+  <meta property="og:description" content="Blood bindings for Lore, the open source version control system for code and large binary assets.">
+  <meta property="og:url" content="https://rastreus.com/blood-lore/">
+  <meta property="og:image" content="https://rastreus.com/blood-lore/card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The blood-lore emblem: a red drop inside three crossing orbits">
+  <meta name="twitter:card" content="summary_large_image">
+  <script defer src="site.js"></script>
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <img src="logo.svg" width="208" height="188" alt="A red drop inside three crossing orbits">
+      <div>
+        <p class="name">blood-lore</p>
+        <h1>version the <mark>big files</mark> from Blood.</h1>
+        <p>bindings for <a href="https://lore.org">Lore</a>, the open source version control system
+          built for games, entertainment and large binary assets.</p>
+        <nav class="doors" aria-label="Start">
+          <a class="primary" href="https://github.com/rastreus/blood-lore">GitHub</a>
+          <a href="https://github.com/rastreus/blood-lore/blob/main/skill/SKILL.md">agent skill</a>
+        </nav>
+      </div>
+    </header>
+
+    <section aria-labelledby="what">
+      <div class="label">
+        <h2 id="what">what it is</h2>
+        <p>Lore’s own C library, called from <a href="https://blood-lang.org">Blood</a>.</p>
+      </div>
+      <div>
+        <p class="lead">not a port. no C shims. it never runs the <code>lore</code> command.</p>
+        <p>create, commit, branch, merge, diff, push, clone and sync are typed Blood calls.
+          repositories start offline, so you don’t need a server.</p>
+        <table>
+          <caption>Mattt’s trial of Lore against Git LFS, in
+            <a href="https://x.com/mattt/status/2116159688052208052">his numbers</a>.</caption>
+          <thead>
+            <tr><td></td><th scope="col">Lore</th><th scope="col">Git LFS</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">import about 1,300 files, 395 MB <small>size of the Lore store and of .git</small></th>
+              <td><mark>4.8 MiB</mark></td><td>375 MiB</td>
+            </tr>
+            <tr>
+              <th scope="row">five small edits to a 32 MB WAV <small>growth on the server</small></th>
+              <td><mark>1.9 MiB</mark></td><td>155 MiB</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="quickstart">
+      <div class="label">
+        <h2 id="quickstart">quickstart</h2>
+        <p>an Apple silicon Mac, macOS 15 or later, Xcode Command Line Tools and Blood 0.0.30.</p>
+      </div>
+      <div>
+        <h3>package.blood</h3>
+        <pre tabindex="0" aria-label="package.blood"><code data-file="package.blood">Package {
+    name: <s>"app"</s>
+    entry: <s>"app.main"</s>
+    caps: [.Fs, .Stdio]
+    deps: [Dep {
+        name: <s>"lore"</s>
+        source: .Git {
+            url: <s>"https://github.com/rastreus/blood-lore.git"</s>
+            rev: <s>"7334590828285e321e06a605de595c0ffe34315e"</s>
+            path: <s>"lore"</s>
+        }
+        allow_ffi: <b>true</b>
+        allow_callbacks: [<s>"blood_lore_event"</s>]
+    }]
+}</code></pre>
+        <h3>main.blood</h3>
+        <pre tabindex="0" aria-label="main.blood"><code data-file="main.blood"><b>namespace</b> app
+
+<b>pub fn</b> main() <b>needs</b> { std.sys.Fs, std.sys.Stdio } <b>fails</b> {
+    lore.Error, std.sys.IoError
+} {
+    <b>provide</b> { lore.Live } {
+        std.sys.Fs.make_dir_all(<s>"media"</s>)?
+        <b>let</b> options = lore.Repository.CreateOptions {
+            name: <s>"media"</s>
+            config: .{ identity: .Some(<s>"artist@studio.invalid"</s>) }
+        }
+        <b>let</b> repo = lore.Repository.create(<s>"media"</s>, options)?
+        std.sys.write_text(<s>"${repo.path}/scene.json"</s>, <s>"{}\n"</s>)?
+        <b>let</b> _ = repo.stage([<s>"scene.json"</s>])?
+        <b>let</b> rev = repo.commit(<s>"Add opening scene"</s>)?
+        std.sys.Stdio.eprintln(<s>"revision ${rev.number}: ${rev.id}"</s>)
+        lore.shutdown()?
+    }
+}</code></pre>
+        <h3>terminal</h3>
+        <pre tabindex="0" aria-label="Build and run"><code data-file="run.sh">blood pkg lock
+blood build app.main -o out/app
+lore=${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}/native/b1f3b9f3d4537802c293b9c12e560e23b36fc4b017d056e7763a92441dad60d6
+mkdir -p out/lib
+cp "$lore/lib/liblore.dylib" "$lore/LICENSE.txt" "$lore/THIRD-PARTY-NOTICES.txt" out/lib/
+out/app</code></pre>
+        <p>the first build downloads Lore’s library, 21 MB. Blood doesn’t copy it beside your program yet,
+          so the script does. <code>blood run</code> can’t find it.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="media">
+      <div class="label">
+        <h2 id="media">made for media</h2>
+        <p>big files change a little at a time. Lore stores them in chunks and reuses the ones it has.</p>
+      </div>
+      <div>
+        <dl class="uses">
+          <div>
+            <dt><a href="https://github.com/anomalyco/bloodshot">bloodshot</a> scenes</dt>
+            <dd>commit the scene, its textures and the rendered frames as one revision.
+              put the seed in the message, and a frame leads back to what made it.</dd>
+          </div>
+          <div>
+            <dt><a href="https://github.com/anomalyco/blood-sound">blood-sound</a> music</dt>
+            <dd>keep the source, the stems and the mix together. every take stays in the file’s history,
+              and a small edit doesn’t cost another whole WAV.</dd>
+          </div>
+          <div>
+            <dt><a href="https://rastreus.com/bloodkit/">BloodKit</a> creations</dt>
+            <dd>drawn direct to Metal. version the textures, masks and captures
+              in the same revision as the code that draws them.</dd>
+          </div>
+          <div>
+            <dt>game assets</dt>
+            <dd>textures, meshes, levels, audio: the work Lore was built for. branch a level,
+              preview the conflicts, then pick a side for files no one can merge by hand.</dd>
+          </div>
+        </dl>
+        <p>none of them need a plugin. blood-lore versions the files they write.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="agents">
+      <div class="label">
+        <h2 id="agents">agent-native</h2>
+        <p>agents can start here too, or from <a href="llms.txt">llms.txt</a>.</p>
+      </div>
+      <div>
+        <h3>prompt</h3>
+        <pre class="prompt" tabindex="0" aria-label="Prompt for an agent"><code>Read https://raw.githubusercontent.com/rastreus/blood-lore/main/skill/SKILL.md and version this project’s media with blood-lore.</code></pre>
+        <dl class="uses">
+          <div>
+            <dt><a href="https://github.com/rastreus/blood-lore/blob/main/skill/SKILL.md">skill/SKILL.md</a></dt>
+            <dd>use blood-lore in your project. the dependency, compiled examples, errors and known limits.</dd>
+          </div>
+          <div>
+            <dt><a href="https://github.com/rastreus/blood-lore/blob/main/AGENTS.md">AGENTS.md</a></dt>
+            <dd>work on blood-lore itself. the layout, the rules, the traps and the checks to run.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section aria-labelledby="story">
+      <div class="label">
+        <h2 id="story">the story</h2>
+        <p>it started with a post.</p>
+      </div>
+      <div>
+        <p>Mattt was making a videogame with his kids and hit the limits of Git LFS. on 30 October 2026 he
+          <a href="https://x.com/mattt/status/2116159688052208052">announced lore-swift</a>.
+          the post made Russell consider Lore, and then Lore with Blood.</p>
+        <p>it also made the case for provenance. in Lore, files, revisions and branches can carry typed metadata
+          in immutable history, and files can declare tagged dependencies on each other.
+          blood-lore reads revision metadata today. writing it, and dependencies, come next.</p>
+        <h3>thank you</h3>
+        <dl class="uses">
+          <div>
+            <dt><a href="https://github.com/mattt/lore-swift">lore-swift</a></dt>
+            <dd>by Mattt. the elder sibling, and the model for this port. it covers nearly all of Lore’s C API.
+              writing Swift? use it.</dd>
+          </div>
+          <div>
+            <dt><a href="https://github.com/EpicGames/lore">Lore</a></dt>
+            <dd>by Epic Games. the system doing the work here, open source under MIT.</dd>
+          </div>
+          <div>
+            <dt><a href="https://github.com/anomalyco/blood">Blood</a></dt>
+            <dd>the language that calls C without a shim, and asks before it does.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>Blood 0.0.30 · Lore 0.16.0 · macOS on Apple silicon</p>
+    <p>blood-lore is <a href="https://github.com/rastreus/blood-lore/blob/main/LICENSE">MIT</a>, by Russell Dillin.
+      Lore is <a href="https://github.com/rastreus/blood-lore/blob/main/THIRD-PARTY-NOTICES.md">MIT</a>, copyright Epic Games, Inc.</p>
+    <p>not affiliated with or endorsed by Epic Games.</p>
+  </footer>
+</body>
+</html>

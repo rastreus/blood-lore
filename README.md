@@ -1,47 +1,58 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo.svg">
+    <img src="docs/logo-light.svg" width="208" alt="A red drop inside three crossing orbits">
+  </picture>
+</p>
+
 # blood-lore
 
-[Lore](https://github.com/EpicGames/lore), from Blood.
+Version big files from [Blood](https://blood-lang.org), with [Lore](https://github.com/EpicGames/lore).
 
-Blood bindings for Lore, the version control system from Epic Games. They call Lore's own C library. This is not a port of Lore, it doesn't run the `lore` command, and it isn't affiliated with or endorsed by Epic Games.
+Lore is the open source version control system from Epic Games, built for projects that combine code with large binary assets. blood-lore calls its C library directly. It isn't a port, and it never runs the `lore` command. It isn't affiliated with or endorsed by Epic Games.
 
-The [Phase 1 bindings](docs/PHASE1.md) provide generated raw C declarations, a repackaged native archive, and the Slice 1 core Blood API (errors, hardened event pump, IDs/metadata, repository create/open, stage/unstage/stage_move, commit, status, history). Slice 2 adds push, clone, sync, revision specifiers and caller-thread progress and log callbacks. Slice 3a adds revision lookup, ancestry, paged history, file history and diffs. Slice 3b adds branches, branch diffs, merges, conflict reporting and resolution, revert, and cherry-pick. The Phase 0 spike remains intact.
+| | Version | Pinned in |
+| --- | --- | --- |
+| Blood | 0.0.30 | `workspace.blood` |
+| Lore, repackaged for Blood | 0.16.0 | `lore/package.blood`, by SHA-256 |
+| Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
+
+Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone and sync. Writing metadata and dependencies is [next](#plan).
 
 For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
 
-## Pins
-
-| | Version | Where |
-| --- | --- | --- |
-| [Blood](https://blood-lang.org) | 0.0.30 | `workspace.blood` |
-| Lore, repackaged for Blood | 0.16.0 | `ffi.archives` in `lore/package.blood`, by SHA-256 |
-| Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
-
-[lore-swift](https://github.com/mattt/lore-swift), which covers nearly all of the C API, is the implementation to mirror.
-
 ## Use it from another project
 
-You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools and Blood 0.0.30. You don't need this repository checked out, Python, or the `lore` command.
+You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools and Blood 0.0.30.
 
-Add the package by Git URL. `COMMIT` is a full commit SHA from this repository, no older than the one that added `ffi.archives`:
+Add the package, pinned to this commit or a later one:
 
 ```sh
-blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
+blood pkg add github:rastreus/blood-lore@7334590828285e321e06a605de595c0ffe34315e --path lore --allow-ffi --allow-callback blood_lore_event
 ```
 
-That writes this dependency to `package.blood` and the commit and content hash to `package.lock`:
+`--allow-ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. Add `caps: [.Fs, .Stdio]` to `package.blood` for this `main.blood`:
 
 ```blood
-Dep {
-    name: "lore"
-    source: .Git { url: "https://github.com/rastreus/blood-lore.git", rev: "COMMIT", path: "lore" }
-    allow_ffi: true
-    allow_callbacks: ["blood_lore_event"]
+namespace app
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { lore.Error, std.sys.IoError } {
+    provide { lore.Live } {
+        std.sys.Fs.make_dir_all("media")?
+        let repo = lore.Repository.create("media", lore.Repository.CreateOptions {
+            name: "media"
+            config: .{ identity: .Some("artist@studio.invalid") }
+        })?
+        std.sys.write_text("${repo.path}/scene.json", "{}\n")?
+        let _ = repo.stage(["scene.json"])?
+        let rev = repo.commit("Add opening scene")?
+        std.sys.Stdio.eprintln("revision ${rev.number}: ${rev.id}")
+        lore.shutdown()?
+    }
 }
 ```
 
-`allow_ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. In your `main`, `provide { lore.Live }` and call the API as [examples/quickstart/main.blood](examples/quickstart/main.blood) does. That program needs `caps: [.Env, .Stdio, .Fs]` in its own manifest.
-
-Blood links Lore's library but doesn't copy it, and the program looks for it in `lib/` beside itself. Copy it there after building:
+Blood links Lore's library but doesn't copy it beside your program. Copy it after building, and ship the two notices with it:
 
 ```sh
 blood build app.main -o out/app
@@ -51,79 +62,70 @@ cp "$lore/lib/liblore.dylib" "$lore/LICENSE.txt" "$lore/THIRD-PARTY-NOTICES.txt"
 out/app
 ```
 
-Without that copy the program stops with `Library not loaded: @rpath/liblore.dylib`. `blood run` always stops there, because it builds into Blood's cache. Ship the two notices with the library.
+Without that copy the program stops with `Library not loaded: @rpath/liblore.dylib`. `blood run` always stops there, because it builds into Blood's cache. The first `blood build` downloads the library, 21 MB, and checks its SHA-256. Later builds in any project reuse it.
 
-| Command | What it fetches |
-| --- | --- |
-| `blood pkg add`, `blood pkg lock` | This repository, from Git. Not Lore's library. |
-| `blood check` | Nothing more. |
-| the first `blood build`, or `blood pkg fetch` | The 21 MB archive from this repository's `liblore-v0.16.0` release, checked against the SHA-256 in `lore/package.blood`. |
-| later builds, in any project | Nothing. The archive is cached by its digest. |
+## What you can do
 
-## Compare revisions
+Each example assumes an open `repo`. The [skill](skill/SKILL.md) has more, with errors and performance advice, and the [API notes](docs/PHASE1.md) record how Lore behaved when tested.
 
-Given a repository with commits on main, inspect changes since its first revision.
+### Compare revisions
 
 ```blood
 let base = lore.RevisionSpecifier.number(1, "main")
 let head = repo.revision(lore.RevisionSpecifier.latest("main"))?
 let tip = lore.RevisionSpecifier.id(head.id)
 let revisions = repo.history_between(base, tip)?
-let files = repo.diff(base, tip, lore.DiffOptions { patches: true })?
-for file in files {
-    if file.modified() { std.sys.Stdio.eprintln("Modified ${file.change.path}") }
-    if file.patch is .Some(text) { std.sys.Stdio.eprintln(text) }
+std.sys.Stdio.eprintln("${revisions.len()} revisions since the first")
+for file in repo.diff(base, tip)? {
+    std.sys.Stdio.eprintln("${file.change.action} ${file.change.path}")
 }
 ```
 
-Ranges follow the first parent, newest first, excluding the base. Use `history_page` and its `next` options to fetch a page at a time. For binary assets, omit the diff options to get actions, paths and content addresses without generating patches. See the [consumer examples](skill/SKILL.md#compare-asset-revisions-slice-3a) and [verified findings](docs/PHASE1.md#slice-3a-revisions-history-and-diffs).
+A diff gives actions, paths and content addresses. For text files, pass `lore.DiffOptions { patches: true }` to get patches too.
 
-## Branches and merges
-
-Create branches, preview conflicts with `branch_diff`, merge branches, inspect typed `MergeConflict` entries, resolve by side or custom content, commit, or abort:
+### Branch and merge
 
 ```blood
 let _ = repo.create_branch("feature")?
 let _ = repo.switch_branch("main")?
 let merged = repo.merge_branch("feature", lore.MergeOptions { message: .Some("Merge feature") })?
 if merged.has_conflicts() {
-    let paths = merged.conflict_paths()
-    let _ = repo.resolve_conflicts(paths, .Theirs)?
+    let _ = repo.resolve_conflicts(merged.conflict_paths(), .Theirs)?
     let _ = repo.commit("Resolve feature merge")?
 }
 ```
 
-`sync()` can leave a repository in a conflicted merge (`SyncResult.has_conflicts == true`, `revision_number == 0`). Use `merge_conflicts()`, `resolve_conflicts(...)`, and `commit(...)` (or `abort_merge()`) to finish or roll back. On Lore 0.16.0 sync-staged merges, `.Mine` and `.Theirs` are inverted relative to the `~mine` and `~theirs` sidecar files: see [Slice 3b notes](docs/PHASE1.md#slice-3b-branches-and-merges).
+`branch_diff` previews conflicts and `abort_merge` backs out. A `sync` can also leave a merge to resolve. In those, Lore 0.16.0 swaps `.Mine` and `.Theirs`: see [the notes](docs/PHASE1.md#slice-3b-branches-and-merges).
 
-## Remote operations
+### Push, clone and sync
 
-Create the source with a repository URL as its name and an online configuration. Inside a function with `lore.Capi`, `lore.Sys` and `std.sys.Stdio` available, a first push and checkout look like this once the source has a commit.
+Here `source` is a repository created with its server URL as the name and `offline: false` in its configuration.
 
 ```blood
 let sent = source.push()?
-lore.configure_logging(lore.LORE_LOG_LEVEL_INFO)?
 let copy = lore.Repository.clone_with(url, path, lore.Repository.CloneOptions {}) { event =>
-    match event {
-        .Progress(p) => std.sys.Stdio.eprintln("Cloned ${p.files_cloned} of ${p.files_to_clone}")
-        .Log(entry) => std.sys.Stdio.eprintln(entry.message)
-    }
+    if event is .Progress(p) { std.sys.Stdio.eprintln("Cloned ${p.files_cloned} of ${p.files_to_clone}") }
 }?
-let synced = copy.sync(lore.SyncOptions {
-    revision: .Some(lore.RevisionSpecifier.latest(sent.branch))
-})?
+let synced = copy.sync(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.latest(sent.branch)) })?
+if !synced.server_answered { std.sys.Stdio.eprintln("No server. Using local history.") }
 ```
 
-Use `Repository.Config { offline: false, event_interval_ms: 50 }` for an online source with a 50 ms interval. Zero lets Lore choose. Clone defaults to online and a local store. The plain calls are `push`, `Repository.clone_from` and `sync`. Their `push_with`, `Repository.clone_with` and `sync_with` counterparts deliver live updates and return the same result after the pipe drains. Keep callbacks short. An online `sync` still succeeds when the server can't be reached, using the revisions already held locally, so check `SyncResult.server_answered` before treating it as up to date. `push` and clone fail with `Disconnected` instead. See [the round trip](tests/integration/server.blood) and [Slice 2 notes](docs/PHASE1.md#slice-2-remote-operations).
+An online `sync` succeeds even when the server can't be reached, so check `server_answered`. Push and clone fail with `Disconnected` instead.
 
-## Build and run
+## Made for media
 
-You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools, Python 3.9+ and Blood 0.0.30. The first run downloads two 21 MB archives: Lore's own release, which `fetch-lore.sh` unpacks into `lore/vendor/`, and the repackaged one pinned in `lore/package.blood`, which Blood links. You don't need Rust, a Lore server or the `lore` command.
+Blood programs already make pictures, music and games. Lore stores big files in chunks and reuses the ones it has, so keeping every version is practical.
 
-```sh
-sh examples/quickstart.sh
-```
+- **[bloodshot](https://github.com/anomalyco/bloodshot) scenes.** Commit a scene, its textures and its rendered frames as one revision, with the seed in the message. Each frame then leads back to what made it.
+- **[blood-sound](https://github.com/anomalyco/blood-sound) music.** Keep the source, stems and mix together, and use `file_history` to find an earlier take.
+- **Games.** Textures, meshes, levels and audio are the work Lore was built for. Branch a level, preview the conflicts, and pick a side for files no one can merge by hand.
+- **[BloodKit](https://github.com/rastreus/bloodkit) creations.** Version the textures, masks and captures in the same revision as the code that draws them direct to Metal.
 
-To check a change:
+None of them need a plugin: blood-lore versions the files they write. If you're making something with it, [open an issue](https://github.com/rastreus/blood-lore/issues) and show us.
+
+## Work on blood-lore
+
+You also need Python 3.9 or later. You don't need Rust, a Lore server or the `lore` command.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -133,39 +135,45 @@ blood check lore spike quickstart integration
 blood lint lore spike quickstart integration
 blood test lore --engine vm                    # struct layouts, errors, IDs, and event decoders
 sh spike.sh                                    # Phase 0 spike
-sh examples/quickstart.sh                      # Slice 1 API walkthrough
+sh examples/quickstart.sh                      # core API walkthrough
 sh test-native.sh                              # real-library integration suite
 ```
 
-### Local server test
+`fetch-lore.sh` downloads Lore's own release, another 21 MB, for the generator's header and the library these scripts use.
 
-Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its local path. With the library already cached, run `python3 test-server.py`. It verifies the archive, starts a temporary server on loopback, runs Blood against it, stops it, and runs Blood again to check what each call does without it. The runner never fetches the server. Last verified 2027-01-01 on Blood 0.0.30: see [what it proves](docs/PHASE1.md#verification).
+To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its path, then run `python3 test-server.py`. It checks the archive, runs a temporary server on loopback, then stops it and tests what each call does without one. It never downloads the server. Last verified 2027-01-01: see [what it proves](docs/PHASE1.md#verification).
 
-## Layout
-
-- `lore/`: the bindings. Clang supplies the declarations in `capi.blood` and layout checks in `capi_tests.blood`. `events.blood` pumps events from Lore's threads over a pipe. `error.blood`, `ids.blood`, `types.blood`, `decode.blood`, `library.blood`, `call.blood`, and `repository.blood` provide the Slice 1 core API, with VM unit tests in `*_tests.blood`. `remote.blood` implements Slice 2. `revisions.blood` and `diff.blood` implement Slice 3a. `branches.blood` and `merges.blood` implement Slice 3b.
-- `examples/quickstart/`: end-to-end walkthrough of the Slice 1 API.
-- `tests/integration/`: native real-library integration suite (workaround while `blood test --engine native` cannot stage `liblore.dylib` beside its cached runtime dylib).
-- `spike/`: the Phase 0 program.
-- `skill/SKILL.md`: agent skill for consuming `blood-lore` in other Blood projects.
-- `AGENTS.md`: guide for agents working in this repository.
-- `docs/SPIKE.md`: what the spike found, and the shape it recommends for Phase 1.
-- `docs/PHASE1.md`: generated declarations, repackaged archive, API notes through Slice 3b and Slice 4 handoff.
-- `fetch-lore.sh`: rebuilds the Blood native archive in `build/` from Lore's release and installs it under `lore/vendor/`, which supplies the generator's header and the library the scripts copy beside each program. Both directories are ignored.
+| Path | What's there |
+| --- | --- |
+| `lore/` | The package. `capi.blood` and `capi_tests.blood` are generated. |
+| `examples/quickstart/` | The core API from create to shutdown. |
+| `tests/integration/` | Tests against the real library and server. |
+| `spike/` | The first proof that Blood could call Lore, [written up here](docs/SPIKE.md). |
+| `tools/` | The declaration generator and archive repackager. |
+| `docs/` | Design notes, and the [website](https://rastreus.com/blood-lore/). |
 
 ## Plan
 
-0. **Spike.** Done: see [docs/SPIKE.md](docs/SPIKE.md).
 1. **Core bindings**, in the order lore-swift covers the API:
-   1. errors, create, stage, commit, status — **Done**: see [docs/PHASE1.md](docs/PHASE1.md)
-   2. push, clone, sync with progress and logs — **Done**: verified against a live `loreserver` 0.16.0 on 2027-01-01
-   3. **Done** — revisions, history and diffs (3a); branches and merges (3b)
-   4. **Next** — metadata and dependencies
+   1. **Done:** errors, create, stage, commit and status
+   2. **Done:** push, clone and sync, with progress and logs
+   3. **Done:** revisions, history, diffs, branches and merges
+   4. **Next:** metadata and dependencies
    5. revision trees and the content store
-   6. locks, notifications, authentication
-   7. links, layers, shared stores, the background service, maintenance
-2. **Provenance and in-memory commits.** A Blood-idiomatic layer for recording how a file was made, and for committing bytes that never touch a working tree.
-3. **Integration demos**, with bloodshot-style assets and blood-sound renders.
+   6. locks, notifications and authentication
+   7. links, layers, shared stores, the background service and maintenance
+2. **Provenance and in-memory commits.** Record how a file was made, and commit bytes that never touch a working tree.
+3. **Integration demos** with bloodshot and blood-sound.
+
+## Thanks
+
+To **Mattt**, whose [post announcing lore-swift](https://x.com/mattt/status/2116159688052208052) on 30 October 2026 started this project. He was making a videogame with his kids and hit the limits of Git LFS. In his trial, about 1,300 files totaling 395 MB took 4.8 MiB in a Lore store, against 375 MiB for `.git` with LFS. Five small edits to a 32 MB WAV grew the Lore server by 1.9 MiB, against 155 MiB for LFS. The post made Russell consider Lore, and then Lore with Blood.
+
+It also made the case for Lore's provenance: files, revisions and branches can carry typed metadata in immutable history, and files can declare tagged dependencies on each other.
+
+To **[lore-swift](https://github.com/mattt/lore-swift)**, the elder sibling and the model for this port. It covers nearly all of Lore's C API. If you write Swift, use it.
+
+To **Epic Games and everyone who works on [Lore](https://lore.org)**, for building it and releasing it under MIT. And to **the [Blood](https://github.com/anomalyco/blood) team**, for a language that can call it without a line of C.
 
 ## License
 

@@ -1,0 +1,11 @@
+# blood-lore
+
+> Blood 0.0.30 bindings for Lore 0.16.0, Epic Games' open source version control system for code and large binary assets. They call Lore's C library directly. Not affiliated with or endorsed by Epic Games.
+
+Runs on Apple silicon Macs with macOS 15 or later and Xcode Command Line Tools.
+
+- [Agent skill](https://raw.githubusercontent.com/rastreus/blood-lore/main/skill/SKILL.md): use blood-lore in another Blood project. Start here.
+- [AGENTS.md](https://raw.githubusercontent.com/rastreus/blood-lore/main/AGENTS.md): work on blood-lore itself.
+- [README](https://raw.githubusercontent.com/rastreus/blood-lore/main/README.md): requirements, quickstart, plan and credits.
+- [API notes](https://raw.githubusercontent.com/rastreus/blood-lore/main/docs/PHASE1.md): every call, and how Lore behaved when tested.
+- [Source](https://github.com/rastreus/blood-lore)
