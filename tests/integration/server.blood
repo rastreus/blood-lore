@@ -67,6 +67,7 @@ priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lo
     check_server_storage_and_trees(base, remote)?
     check_open_server_locks(base, remote)?
     check_open_server_auth(base, remote)?
+    check_mounts(base, remote)?
     pass("sync main@2 ${second.id}, clean tree and file bytes match (${updates.len()} progress)")?
 }
 

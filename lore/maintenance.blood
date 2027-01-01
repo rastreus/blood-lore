@@ -1,0 +1,261 @@
+namespace lore
+
+@derive(Eq)
+pub struct StateNode {
+    pub path: str
+    pub id: u32
+    pub parent_id: u32
+    pub sibling_id: u32
+    pub mode: u16
+    pub size: u64
+    pub flags: u16
+    pub detail: str
+}
+
+@derive(Eq)
+pub struct StateDump {
+    pub repository_id: RepositoryId
+    pub revision: Option<RevisionId>
+    pub revision_number: u64
+    pub tree_hash: ContentHash
+    pub tree_size: u64
+    pub nodes: Vec<StateNode>
+}
+
+@derive(Copy, Eq)
+pub enum StoreMatch { Address, HashInRepository, HashInOtherRepository, NotFound, Unknown(u32) }
+
+@derive(Eq)
+pub struct StoreEntry {
+    pub address: ContentAddress
+    pub on_server: bool
+    pub found: StoreMatch
+    pub has_payload: bool
+    pub subfragment: bool
+    pub flags: u32
+    pub payload_size: u32
+    pub content_size: u64
+}
+
+@derive(Copy, Eq)
+pub enum Staleness { PathMissing, Superseded, NoCheckout, InvalidRegistration, Unknown(u8) }
+
+@derive(Eq)
+pub struct RepositoryInstance {
+    pub id: [u8; 16]
+    pub path: str
+    pub branch: Option<str>
+    pub branch_id: Option<BranchId>
+    pub revision: Option<RevisionId>
+    pub staleness: Option<Staleness>
+}
+
+priv fn decode_instance(ev: Event) -> RepositoryInstance {
+    RepositoryInstance {
+        id: copy_16(ev.data[0..16])
+        path: event_text(ev, 0)
+        branch: non_empty(event_text(ev, 1))
+        branch_id: branch_id_from_slice(ev.data[48..64])
+        revision: revision_id_from_slice(ev.data[64..96])
+        staleness: match ev.data[96] {
+            0 => .None
+            1 => .Some(.PathMissing)
+            2 => .Some(.Superseded)
+            3 => .Some(.NoCheckout)
+            4 => .Some(.InvalidRegistration)
+            n => .Some(.Unknown(n))
+        }
+    }
+}
+
+priv fn decode_store_entry(ev: Event) -> StoreEntry {
+    StoreEntry {
+        address: raw_address_from_slice(ev.data)
+        on_server: ev.data[48] != 0
+        found: match std.bytes.load_u32_le(ev.data, 52) {
+            0 => .Address
+            1 => .HashInRepository
+            2 => .HashInOtherRepository
+            3 => .NotFound
+            n => .Unknown(n)
+        }
+        has_payload: ev.data[56] != 0
+        subfragment: ev.data[57] != 0
+        flags: std.bytes.load_u32_le(ev.data, 60)
+        payload_size: std.bytes.load_u32_le(ev.data, 64)
+        content_size: std.bytes.load_u64_le(ev.data, 72)
+    }
+}
+
+pub fn Repository.configuration_value(repo: Repository, key: str) -> Option<str> needs { Capi, Sys } fails { Error } {
+    let value: Option<str> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryConfigGetArgs { key: to_text(key)?, ..RepositoryConfigGetArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_config_get_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REPOSITORY_CONFIG_GET { value = non_empty(event_text(ev, 1)) }
+        }?
+    }
+    value
+}
+
+/// Defaults to staged state. A zero depth limit means unlimited.
+pub fn Repository.state_dump(repo: Repository, revision: Option<RevisionSpecifier> = .None, path: Option<str> = .None, max_depth: u64 = 0) -> StateDump needs { Capi, Sys } fails { Error } {
+    let id: Option<RepositoryId> = .None
+    let state: Option<StateDump> = .None
+    let nodes: Vec<StateNode> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RepositoryDumpArgs {
+            revision: revision_text(revision)?
+            path: to_optional_text(path)?
+            max_depth
+            ..RepositoryDumpArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_dump_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            match ev.tag {
+                LORE_EVENT_REPOSITORY_DUMP_BEGIN => id = repo_id_from_slice(ev.data[0..16])
+                LORE_EVENT_REPOSITORY_STATE_DUMP => state = .Some(StateDump {
+                    repository_id: repo.id
+                    revision: revision_id_from_slice(ev.data[8..40])
+                    revision_number: std.bytes.load_u64_le(ev.data, 0)
+                    tree_hash: ContentHash { raw: copy_32(ev.data[40..72]) }
+                    tree_size: std.bytes.load_u64_le(ev.data, 72)
+                    nodes: []
+                })
+                LORE_EVENT_REPOSITORY_STATE_DUMP_NODE => nodes.push(StateNode {
+                    path: event_text(ev, 0)
+                    id: std.bytes.load_u32_le(ev.data, 16)
+                    parent_id: std.bytes.load_u32_le(ev.data, 20)
+                    sibling_id: std.bytes.load_u32_le(ev.data, 24)
+                    mode: std.bytes.load_u16_le(ev.data, 28)
+                    size: std.bytes.load_u64_le(ev.data, 32)
+                    flags: std.bytes.load_u16_le(ev.data, 40)
+                    detail: event_text(ev, 1)
+                })
+                _ => ()
+            }
+        }?
+    }
+    let .Some(repository_id) = id else { fail internal_error("missing dump header") }
+    let .Some(dump) = state else { fail internal_error("missing dump state") }
+    StateDump { repository_id, nodes: move nodes, ..dump }
+}
+
+@derive(Copy, Eq)
+pub struct StoreQuery {
+    pub recurse: bool = false
+    /// Only consulted for online repositories.
+    pub check_server: bool = true
+}
+
+/// Inspect the match kind before treating a returned entry as an exact hit.
+pub fn Repository.store_entries(repo: Repository, address: ContentAddress, options: StoreQuery = StoreQuery {}) -> Vec<StoreEntry> needs { Capi, Sys } fails { Error } {
+    let rows: Vec<StoreEntry> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, !options.check_server)?
+        let args = RepositoryStoreImmutableQueryArgs {
+            address: to_text(address.to_hex())?
+            recurse: if options.recurse { 1 } else { 0 }
+            ..RepositoryStoreImmutableQueryArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_store_immutable_query_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REPOSITORY_STORE_IMMUTABLE_QUERY { rows.push(decode_store_entry(ev)) }
+        }?
+    }
+    rows
+}
+
+/// True only if Lore reported a healed staged state. Errors propagate separately.
+pub fn Repository.verify_state(repo: Repository, path: Option<str> = .None, heal: bool = false) -> bool needs { Capi, Sys } fails { Error } {
+    let found: Option<bool> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryVerifyStateArgs {
+            path: to_optional_text(path)?
+            heal: if heal { 1 } else { 0 }
+            ..RepositoryVerifyStateArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_verify_state_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REPOSITORY_VERIFY_STATE_END { found = .Some(!is_all_zero(ev.data[0..32])) }
+        }?
+    }
+    let .Some(value) = found else { fail internal_error("repository_verify_state returned no result") }
+    value
+}
+
+pub fn Repository.collect_garbage(repo: Repository) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryGcArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.repository_gc_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+pub fn Repository.flush(repo: Repository) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryFlushArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.repository_flush_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+pub fn Repository.release_stores(repo: Repository) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryReleaseArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.repository_release_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+pub fn Repository.update_instance_path(repo: Repository) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryUpdatePathArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.repository_update_path_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+pub fn Repository.instances(repo: Repository) -> Vec<RepositoryInstance> needs { Capi, Sys } fails { Error } {
+    let rows: Vec<RepositoryInstance> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryInstanceListArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.repository_instance_list_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REPOSITORY_INSTANCE { rows.push(decode_instance(ev)) }
+        }?
+    }
+    rows
+}
+
+pub fn Repository.prune_stale_instances(repo: Repository) -> Vec<RepositoryInstance> needs { Capi, Sys } fails { Error } {
+    let rows: Vec<RepositoryInstance> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, true)?
+        let args = RepositoryInstancePruneArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.repository_instance_prune_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_REPOSITORY_INSTANCE { rows.push(decode_instance(ev)) }
+        }?
+    }
+    rows
+}

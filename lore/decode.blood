@@ -206,7 +206,7 @@ priv fn attach_metadata(mut rev: Revision, key: str, move value: MetadataValue) 
 
 /// Picks the committed revision for `repo_id` (or the last reported revision if none carried a
 /// matching repository id) and attaches all `LORE_EVENT_METADATA` entries that followed it.
-priv fn assemble_commit_revision(events: Vec<Event>, repo_id: RepositoryId) -> Option<Revision> {
+priv fn assemble_commit_revision(events: Vec<Event>, repo_id: RepositoryId, allow_fallback: bool = true) -> Option<Revision> {
     let matched: Vec<Revision> = []
     let matched_active = false
     let fallback: Vec<Revision> = []
@@ -239,6 +239,8 @@ priv fn assemble_commit_revision(events: Vec<Event>, repo_id: RepositoryId) -> O
     }
     if matched.len() > 0 {
         try { .Some(matched.pop()?) } catch { std.NotFound { .. } => .None }
+    } else if !allow_fallback {
+        .None
     } else {
         try { .Some(fallback.pop()?) } catch { std.NotFound { .. } => .None }
     }

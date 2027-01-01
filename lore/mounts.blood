@@ -1,0 +1,233 @@
+namespace lore
+
+@derive(Eq)
+pub struct Link {
+    pub path: str
+    pub repository_id: RepositoryId
+    pub source_path: str
+    pub revision: Option<RevisionId>
+    pub branch_id: Option<BranchId>
+    pub branch_name: Option<str>
+    pub tracks_current_branch: bool
+    pub creates_branches: bool
+}
+
+@derive(Copy, Eq)
+pub enum LinkChange { Added, Removed, Modified }
+
+@derive(Eq)
+pub struct LinkInfo {
+    pub link: Link
+    pub remote_revision: Option<RevisionId>
+    pub staged_change: Option<LinkChange>
+    pub staged_file_count: u64
+}
+
+@derive(Eq)
+pub struct StagedLink {
+    pub path: str
+    pub repository_id: RepositoryId
+    pub staged_file_count: u64
+}
+
+@derive(Eq)
+pub struct Layer {
+    pub path: str
+    pub repository_id: RepositoryId
+    pub source_path: str
+    pub metadata_key: Option<str>
+    pub revision: Option<RevisionId>
+}
+
+/// LINK_INFO starts with the same entry as LINK_ENTRY. The tracking byte precedes an unaligned hash.
+priv fn decode_link(ev: Event) -> Link {
+    Link {
+        path: event_text(ev, 0)
+        repository_id: RepositoryId { raw: copy_16(ev.data[0..16]) }
+        source_path: event_text(ev, 1)
+        revision: revision_id_from_slice(ev.data[81..113])
+        branch_id: branch_id_from_slice(ev.data[64..80])
+        branch_name: non_empty(event_text(ev, 2))
+        tracks_current_branch: ev.data[80] != 0
+        creates_branches: (std.bytes.load_u32_le(ev.data, 116) & 1) == 0
+    }
+}
+
+priv fn decode_link_info(ev: Event) -> LinkInfo {
+    LinkInfo {
+        link: decode_link(ev)
+        remote_revision: revision_id_from_slice(ev.data[136..168])
+        staged_change: match std.bytes.load_u32_le(ev.data, 168) {
+            LORE_LINK_STAGED_STATE_ADDED => .Some(.Added)
+            LORE_LINK_STAGED_STATE_REMOVED => .Some(.Removed)
+            LORE_LINK_STAGED_STATE_MODIFIED => .Some(.Modified)
+            _ => .None
+        }
+        staged_file_count: std.bytes.load_u64_le(ev.data, 176)
+    }
+}
+
+priv fn decode_layer(ev: Event) -> Layer {
+    Layer {
+        path: event_text(ev, 0)
+        repository_id: RepositoryId { raw: copy_16(ev.data[16..32]) }
+        source_path: event_text(ev, 1)
+        metadata_key: non_empty(event_text(ev, 2))
+        revision: revision_id_from_slice(ev.data[64..96])
+    }
+}
+
+/// Stage a mount of a repository URL. Commit the parent to record its pin.
+pub fn Repository.add_link(repo: Repository, source: str, path: str, source_path: str = "/", pin: Option<RevisionSpecifier> = .None, create_branches: bool = true) -> RevisionId needs { Capi, Sys } fails { Error } {
+    let found: Option<RevisionId> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LinkAddArgs {
+            link: to_text(source)?
+            link_path: to_text(path)?
+            source_path: to_text(source_path)?
+            pin: revision_text(pin)?
+            disable_branching: if create_branches { 0 } else { 1 }
+            ..LinkAddArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.link_add_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_LINK_CHANGE { found = revision_id_from_slice(ev.data[48..80]) }
+        }?
+    }
+    let .Some(id) = found else { fail internal_error("link_add returned no revision") }
+    id
+}
+
+/// Returns None when the link already points at the requested revision.
+pub fn Repository.update_link(repo: Repository, path: str, pin: Option<RevisionSpecifier> = .None) -> Option<RevisionId> needs { Capi, Sys } fails { Error } {
+    let found: Option<Option<RevisionId>> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LinkUpdateArgs { link_path: to_text(path)?, pin: revision_text(pin)?, ..LinkUpdateArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.link_update_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_LINK_CHANGE { found = .Some(revision_id_from_slice(ev.data[48..80])) }
+        }?
+    }
+    let .Some(value) = found else { fail internal_error("link_update returned no result") }
+    value
+}
+
+pub fn Repository.remove_link(repo: Repository, path: str) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LinkRemoveArgs { link_path: to_text(path)?, ..LinkRemoveArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.link_remove_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+pub fn Repository.links(repo: Repository) -> Vec<Link> needs { Capi, Sys } fails { Error } {
+    let rows: Vec<Link> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LinkListArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.link_list_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_LINK_ENTRY { rows.push(decode_link(ev)) }
+        }?
+    }
+    rows
+}
+
+pub fn Repository.link_info(repo: Repository, path: str) -> LinkInfo needs { Capi, Sys } fails { Error } {
+    let found: Option<LinkInfo> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LinkInfoArgs { link_path: to_text(path)?, ..LinkInfoArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.link_info_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_LINK_INFO { found = .Some(decode_link_info(ev)) }
+        }?
+    }
+    let .Some(value) = found else { fail internal_error("link_info returned no result") }
+    value
+}
+
+pub fn Repository.staged_links(repo: Repository) -> Vec<StagedLink> needs { Capi, Sys } fails { Error } {
+    let rows: Vec<StagedLink> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LinkListStagedArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.link_list_staged_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_LINK_STAGED_ENTRY { rows.push(StagedLink {
+                path: event_text(ev, 0)
+                repository_id: RepositoryId { raw: copy_16(ev.data[16..32]) }
+                staged_file_count: std.bytes.load_u64_le(ev.data, 32)
+            }) }
+        }?
+    }
+    rows
+}
+
+/// Overlay a repository by name or ID in this checkout only.
+pub fn Repository.add_layer(repo: Repository, source: str, path: str, source_path: Option<str> = .None, metadata_key: Option<str> = .None) -> Layer needs { Capi, Sys } fails { Error } {
+    let found: Option<Layer> = .None
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LayerAddArgs {
+            target_path: to_text(path)?
+            source_repository: to_text(source)?
+            source_path: to_optional_text(source_path)?
+            metadata: to_optional_text(metadata_key)?
+            ..LayerAddArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.layer_add_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_LAYER_ADD { found = .Some(decode_layer(ev)) }
+        }?
+    }
+    let .Some(value) = found else { fail internal_error("layer_add returned no result") }
+    value
+}
+
+pub fn Repository.layers(repo: Repository) -> Vec<Layer> needs { Capi, Sys } fails { Error } {
+    let rows: Vec<Layer> = []
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = LayerListArgs {}
+        let pump = Pump.open_or_fail()?
+        Capi.layer_list_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_LAYER_ENTRY { rows.push(decode_layer(ev)) }
+        }?
+    }
+    rows
+}
+
+@derive(Eq)
+pub struct LayerRemoval {
+    pub source: Option<str> = .None
+    pub purge: bool = false
+    pub discard_changes: bool = false
+}
+
+/// Purge deletes untracked files. Discarding local changes is a separate opt-in.
+pub fn Repository.remove_layer(repo: Repository, path: str, options: LayerRemoval = LayerRemoval {}) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config, false, false, options.discard_changes)?
+        let args = LayerRemoveArgs {
+            target_path: to_text(path)?
+            source_repository: to_optional_text(options.source)?
+            purge: if options.purge { 1 } else { 0 }
+            ..LayerRemoveArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.layer_remove_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}

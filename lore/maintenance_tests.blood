@@ -1,0 +1,47 @@
+namespace lore
+
+test "link info embeds a link with an unaligned pin and a separate remote revision" {
+    let ev = blank_event(LORE_EVENT_LINK_INFO, ["library", "sub", "main"])
+    fill_seq(mut ev.data, 0, 16, 1)
+    fill_seq(mut ev.data, 64, 16, 2)
+    fill_seq(mut ev.data, 81, 32, 3)
+    put_u32_le(mut ev.data, 116, 1)
+    fill_seq(mut ev.data, 136, 32, 4)
+    put_u32_le(mut ev.data, 168, LORE_LINK_STAGED_STATE_REMOVED)
+    put_u64_le(mut ev.data, 176, 4294967300)
+    let info = decode_link_info(ev)
+    assert info.link.path == "library" && info.link.source_path == "sub"
+    assert info.link.branch_name == .Some("main") && !info.link.creates_branches
+    assert info.link.revision == .Some(RevisionId.from_bytes(ev.data[81..113])?)
+    assert info.remote_revision == .Some(RevisionId.from_bytes(ev.data[136..168])?)
+    assert info.staged_change == .Some(.Removed) && info.staged_file_count == 4294967300
+}
+
+test "multiple shared stores keep their own instance paths and ids" {
+    let ev = blank_event(LORE_EVENT_SHARED_STORE_LIST,
+        ["", "/one", "a", "b", "lore://host", "/two"], [Vec.filled(32, 0), []])
+    fill_seq(mut ev.blobs[0], 16, 16, 2)
+    let stores = decode_shared(ev)?
+    assert stores.len() == 2 && stores[0].remote.is_none()
+    assert stores[0].instances[1].id[15] == 17 && stores[0].instances[1].path == "b"
+    assert stores[1].remote == .Some("lore://host") && stores[1].path == "/two/shared_store"
+    assert stores[1].instances.is_empty()
+}
+
+test "immutable query keeps unknown match status and wide content size" {
+    let ev = blank_event(LORE_EVENT_REPOSITORY_STORE_IMMUTABLE_QUERY)
+    put_u32_le(mut ev.data, 52, 99)
+    put_u64_le(mut ev.data, 72, 4294967300)
+    let row = decode_store_entry(ev)
+    assert row.found == .Unknown(99) && row.content_size == 4294967300
+}
+
+test "service status separates global directories from virtual mounts" {
+    let ev = blank_event(LORE_EVENT_SERVICE_STATUS, ["bin", "/external", "/global", "/a", "/b"])
+    ev.data[0] = 1
+    put_u64_le(mut ev.data, 80, 1)
+    put_u32_le(mut ev.data, 104, 4242)
+    let status = decode_service_status(ev, [])
+    assert status.running && status.process_id == 4242 && status.external_root == .Some("/external")
+    assert status.mounted_directories == ["/global"] && status.mounted_paths == ["/a", "/b"]
+}

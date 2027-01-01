@@ -39,6 +39,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
                 }
                 lore.shutdown()?
             } else {
+                // The service and store settings are persistent. Only run in the harness's private home.
+                let socket = std.sys.Env.var("LORE_SERVICE_SOCKET") ?? ""
+                let home = std.sys.Env.var("HOME") ?? ""
+                if !socket.starts_with("blood_lore_") || std.path.normalize("$home/../work") != args[0] ||
+                    std.sys.Env.var("LORE_GLOBAL_PATH").is_some() || std.sys.Env.var("LORE_SERVICE_EXECUTABLE").is_some() ||
+                    std.sys.Env.var("LORE_USE_SERVICE").is_some() {
+                    return fail_line("run sh test-native.sh to isolate service and store settings")
+                }
                 run_all(args[0])?
             }
             0
@@ -383,6 +391,11 @@ priv fn run_all(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sy
     check_token_store()?
     check_offline_auth(local)?
     check_offline_locks(base)?
+    count += 3
+
+    check_maintenance(base)?
+    check_shared(base)?
+    check_service(base)?
     count += 3
 
     // 14. Shutdown    // 13. Shutdown (and verify ShutDown error after shutdown)

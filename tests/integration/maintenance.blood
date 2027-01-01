@@ -1,0 +1,108 @@
+namespace integration
+
+priv fn put_orphan(repo: lore.Repository) -> lore.ContentAddress needs { lore.Capi, lore.Sys } fails { lore.Error } {
+    let store = repo.open_store()?
+    let put = store.put([7, 42, 0, 255], repo.id) catch {
+        e => {
+            lore.ContentStore.close_quiet(move store)
+            fail e
+        }
+    }
+    lore.ContentStore.close(move store)?
+    put.address
+}
+
+priv fn check_maintenance(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let repo = make_repo(base, "maintenance")?
+    expect(repo.links()?.is_empty() && repo.staged_links()?.is_empty() && repo.layers()?.is_empty(), "mounts", "nonempty")?
+    let link = try { let _ = repo.add_link("library", "vendor")?; false } catch { lore.Error { code, .. } => code == 111 }
+    let layer = try { let _ = repo.add_layer("library", "overlay")?; false } catch { lore.Error { code, .. } => code == 111 }
+    expect(link && layer, "mounts", "expected NoRemote")?
+    std.sys.write_text("${repo.path}/keep", "asset")?
+    let _ = repo.stage(["keep"])?
+    let rev = repo.commit("Keep")?
+    let dump = repo.state_dump()?
+    expect(dump.repository_id == repo.id && dump.revision == .Some(rev.id) && dump.tree_size == 5 && dump.nodes.len() == 1 && dump.nodes[0].path == "keep" && dump.nodes[0].detail.starts_with("addr "), "dump", "wrong tree")?
+    expect(repo.configuration_value("identity")? == .Some(WHO), "config", "missing identity")?
+    let addr = put_orphan(repo)?
+    let entries = repo.store_entries(addr)?
+    expect(entries.len() == 1 && entries[0].found == .Address && entries[0].has_payload, "orphan", "missing before GC")?
+    expect(!repo.verify_state()? && !repo.verify_state(.Some("keep"), true)?, "verify", "unexpected heal")?
+    repo.flush()?
+    repo.collect_garbage()?
+    repo.release_stores()?
+    let after = repo.store_entries(addr)?
+    expect(after == entries, "GC", "small orphan changed")?
+    expect(repo.obliterate_at(addr)?.fragment_count > 0 && repo.store_entries(addr)?[0].found == .NotFound, "orphan", "exact deletion failed")?
+    expect(!repo.verify_state()? && repo.read_file("keep")? == std.bytes.of_str("asset"), "GC", "lost committed asset")?
+    repo.update_instance_path()?
+    expect(repo.prune_stale_instances()?.is_empty(), "instances", "pruned live instance")?
+    let damage = make_repo(base, "damage")?
+    std.sys.write_text("${damage.path}/lost", "deliberately lost")?
+    let _ = damage.stage(["lost"])?
+    let _ = damage.commit("Disposable")?
+    expect(damage.obliterate("lost")?.fragment_count > 0, "damage", "no payload removed")?
+    for heal in [false, true] {
+        expect(!damage.verify_state(.None, heal)?, "damage", "reported a healed staged state")?
+        let missing = try { let _ = damage.read_file("lost")?; false } catch { lore.Error { code, .. } => code == 80 }
+        expect(missing, "damage", "expected AddressNotFound after verification")?
+    }
+    pass("offline mounts, state dump, verify, heal, GC, flush, release and instances")?
+}
+
+priv fn check_shared(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let root = "$base/shared"
+    let shared = lore.create_shared_store(.None, .Some(root.clone()), true)?
+    expect(shared.path == "$root/shared_store", "shared", shared.path)?
+    expect(lore.shared_stores()? == [shared.clone()], "shared", "wrong registry row without instances")?
+    lore.set_shared_store_automatic(true)?
+    let config = lore.shared_configuration()?
+    expect(config.automatic && config.defaults.len() == 1 && config.defaults[0].exists && config.defaults[0].path == shared.path, "shared", "wrong defaults")?
+    lore.set_shared_store_automatic(false)?
+    let location = lore.StoreLocation.Shared(.Some(root))
+    std.sys.Fs.make_dir_all("$base/one")?
+    std.sys.Fs.make_dir_all("$base/two")?
+    let a = lore.Repository.create("$base/one", .{ name: "one", store: location.clone() })?
+    let b = lore.Repository.create("$base/two", .{ name: "two", store: location.clone() })?
+    let addr = put_orphan(a)?
+    let stores = lore.shared_stores(true)?
+    expect(stores.len() == 1 && stores[0].path == shared.path && stores[0].instances.len() == 2, "shared", "expected two instances")?
+    let reader = b.open_store()?
+    let bytes = reader.get(addr, a.id) catch { e => {
+        lore.ContentStore.close_quiet(move reader)
+        fail e
+    } }
+    lore.ContentStore.close(move reader)?
+    expect(bytes == [7, 42, 0, 255], "shared", "wrong bytes")?
+    let other = lore.ContentAddress { hash: addr.hash, context: [7; 16] }
+    expect(a.store_entries(other)?[0].found == .HashInRepository, "shared", "wrong context matched")?
+    expect(b.store_entries(addr)?[0].found == .HashInOtherRepository, "shared", "wrong partition match")?
+    let refused = try { let _ = a.obliterate_at(other)?; false } catch { lore.Error { code, .. } => code == 80 }
+    expect(refused && a.store_entries(addr)?[0].found == .Address, "shared", "wrong-context deletion")?
+    expect(a.obliterate_at(addr)?.fragment_count > 0, "shared", "exact deletion failed")?
+    pass("shared store registry and cross-repository addressing")?
+}
+
+priv fn check_service(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let status = lore.service_status()?
+    expect(!status.running && status.executable.is_none() && status.connections == 0 && status.messages.is_empty(), "service", "unexpected service")?
+    lore.stop_service()?
+    lore.stop_service(true)?
+    lore.set_service_executable(.Some("$base/missing/service"))?
+    let missing = try { lore.start_service()?; false } catch { lore.Error { code, message, .. } => code == 32 && message.contains("No such file or directory") }
+    lore.set_service_executable(.None)?
+    let unset = try { lore.start_service()?; false } catch { lore.Error { code, message, .. } => code == 32 && message.contains("no service executable set") }
+    expect(missing && unset && !lore.service_status()?.running, "service", "expected ServiceUnavailable")?
+    let plan = lore.preview_external_directory("$base/external")?
+    expect(!plan.is_empty(), "preview", "missing dry-run logs")?
+    expect(!std.sys.Fs.exists("$base/external")?, "preview", "directory moved")?
+    lore.set_service_automatic(true)?
+    let blocked = try { let _ = make_repo(base, "automatic")?; false } catch {
+        lore.Error { code, .. } => code == 32
+        _ => ?
+    }
+    expect(blocked, "service", "automatic use did not request the service")?
+    lore.set_service_automatic(false)?
+    expect(make_repo(base, "automatic")?.status()?.files.is_empty(), "service", "automatic use still enabled")?
+    pass("service status, stop and start refusal with unset and missing executable")?
+}

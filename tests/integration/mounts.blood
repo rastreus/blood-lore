@@ -1,0 +1,104 @@
+namespace integration
+
+priv fn published(base: str, remote: str, name: str, store: lore.StoreLocation = .Local) -> lore.Repository needs { std.sys.Fs, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError } {
+    let path = "$base/$name"
+    std.sys.Fs.make_dir_all(path)?
+    let repo = lore.Repository.create(path, .{
+        name: "$remote/$name"
+        store: store.clone()
+        config: .{ identity: .Some(WHO), offline: false }
+    })?
+    std.sys.write_text("$path/asset", name)?
+    std.sys.Fs.make_dir_all("$path/sub")?
+    std.sys.write_text("$path/sub/texture", "tile")?
+    let _ = repo.stage(["asset", "sub/texture"])?
+    let _ = repo.commit("First")?
+    let _ = repo.push()?
+    repo
+}
+
+priv fn check_mounts(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let root = "$base/pool"
+    let pool = lore.create_shared_store(.Some(remote.clone()), .Some(root.clone()), false, .{ offline: false })?
+    let library = published(base, remote, "materials", .Shared(.Some(root.clone())))?
+    let url = "$remote/materials"
+    let other = lore.Repository.clone_from(url, "$base/reader", .{ store: .Shared(.Some(root)) })?
+    let instances = library.instances()?
+    let stores = lore.shared_stores(true)?
+    expect(instances.len() == 2 && other.instances()?.len() == 2 && instances[0].branch == .Some("main"), "instances", "wrong checkouts")?
+    expect(stores.len() == 1 && stores[0].path == pool.path && stores[0].remote == .Some(remote.clone()) && stores[0].instances.len() == 2, "pool", "wrong store")?
+    for item in stores[0].instances {
+        expect(instances[0].path == item.path && instances[0].id == item.id || instances[1].path == item.path && instances[1].id == item.id, "pool", "unpaired id")?
+    }
+    let .Some(stored) = library.stored_content("asset")? else { fail TestFailed { name: "store", why: "missing asset" } }
+    let entries = library.store_entries(stored.address)?
+    expect(entries.len() == 2 && !entries[0].on_server && entries[1].on_server && entries[1].found == .Address && entries[1].has_payload, "store", "missing server entry")?
+    expect(library.store_entries(stored.address, .{ check_server: false })?.len() == 1, "store", "checked server")?
+    std.sys.Fs.rename("${other.path}/.lore", "$base/removed-registration")?
+    let stale = library.prune_stale_instances()?
+    expect(stale.len() == 1 && stale[0].path == other.path && stale[0].staleness == .Some(.NoCheckout), "prune", "wrong stale checkout")?
+    expect(library.instances()?.len() == 1 && library.prune_stale_instances()?.is_empty(), "prune", "unexpected registrations")?
+    expect(std.sys.Fs.read("${other.path}/asset")? == std.bytes.of_str("materials"), "prune", "removed the asset")?
+    pass("shared clone instances, stale registration pruning and local/server immutable entries")?
+
+    let app = published(base, remote, "game")?
+    let parent = app.revision()?
+    let first = library.revision()?
+    let layer = app.add_layer("materials", "overlay")?
+    expect(layer.repository_id == library.id && layer.revision == .Some(first.id) && app.layers()? == [layer.clone()], "layer", "wrong overlay")?
+    expect(std.sys.Fs.read("${app.path}/overlay/asset")? == std.bytes.of_str("materials") && app.status()?.files.is_empty(), "layer", "wrong files")?
+    let duplicate = try { let _ = app.add_layer("materials", "overlay")?; false } catch { lore.Error { code, .. } => code == 56 }
+    let by_url = try { let _ = app.add_layer(url, "overlay2")?; false } catch { lore.Error { code, .. } => code == 79 }
+    expect(duplicate && by_url, "layers", "expected AlreadyLinked and NotFound")?
+    std.sys.write_text("${app.path}/overlay/asset", "paint")?
+    let _ = app.stage(["overlay/asset"])?
+    expect(app.commit("Paint")?.id == parent.id, "layer commit", "returned a foreign revision")?
+    let _ = app.push()?
+    let _ = library.sync()?
+    expect(std.sys.Fs.read("${library.path}/asset")? == std.bytes.of_str("paint"), "layer", "source unchanged")?
+    let clean = lore.Repository.clone_from("$remote/game", "$base/no-overlay")?
+    expect(clean.layers()?.is_empty() && !std.sys.Fs.exists("${clean.path}/overlay")?, "layer", "leaked to clone")?
+    app.remove_layer("overlay")?
+    expect(app.layers()?.is_empty(), "layer", "still listed")?
+    pass("checkout-local layer and layer-only commit to source")?
+
+    let pin = app.add_link(url, "vendor/materials")?
+    let info = app.link_info("vendor/materials")?
+    expect(pin == library.revision()?.id && info.remote_revision == .Some(pin) && info.staged_change == .Some(.Added), "link", "wrong pin")?
+    expect(info.link.repository_id == library.id && info.link.source_path == "/" && info.link.tracks_current_branch && info.link.creates_branches && app.links()? == [info.link.clone()], "link", "wrong mount")?
+    let _ = app.commit("Mount")?
+    expect(app.update_link("vendor/materials")?.is_none(), "link", "no-op changed pin")?
+    let _ = app.push()?
+    let clone = lore.Repository.clone_from("$remote/game", "$base/with-link")?
+    expect(std.sys.Fs.read("${clone.path}/vendor/materials/asset")? == std.bytes.of_str("paint") && clone.links()? == app.links()?, "link", "missing from clone")?
+    std.sys.write_text("${library.path}/asset", "sand")?
+    let _ = library.stage(["asset"])?
+    let tip = library.commit("Sand")?
+    let _ = library.push()?
+    expect(app.update_link("vendor/materials")? == .Some(tip.id) && app.link_info("vendor/materials")?.staged_change == .Some(.Modified), "link", "wrong update")?
+    let _ = app.commit("Upgrade")?
+    std.sys.write_text("${app.path}/vendor/materials/asset", "rock")?
+    let _ = app.stage(["vendor/materials/asset"])?
+    let staged = app.staged_links()?
+    expect(staged.len() == 1 && staged[0].repository_id == library.id && staged[0].path == "vendor/materials" && staged[0].staged_file_count == 1, "link", "wrong staged files")?
+    let messages: Map<str, str> = Map.new()
+    messages.insert("vendor/materials", "Rock")
+    let outer = app.commit("Update pin", messages)?
+    expect(outer.message() == .Some("Update pin") && app.staged_links()?.is_empty(), "link", "wrong parent commit")?
+    let _ = app.push()?
+    let _ = library.sync()?
+    expect(library.revision()?.message() == .Some("Rock"), "link", "wrong source commit")?
+    app.remove_link("vendor/materials")?
+    let _ = app.commit("Detach")?
+    expect(app.links()?.is_empty(), "link", "still mounted")?
+    let single = try {
+        let _ = app.add_link(url, "single", "asset")?
+        false
+    } catch { lore.Error { code, message, .. } => code == 3 && message.contains("is not a directory") }
+    expect(single, "link", "expected single-file rejection")?
+    let old = app.add_link("materials", "tiles", "sub", .Some(lore.RevisionSpecifier.id(first.id)), false)?
+    let sub = app.link_info("tiles")?.link
+    expect(old == first.id && sub.source_path == "sub" && !sub.tracks_current_branch && !sub.creates_branches, "pin", "wrong explicit pin")?
+    expect(std.sys.Fs.read("${app.path}/tiles/texture")? == std.bytes.of_str("tile"), "pin", "wrong subtree")?
+    pass("link pin, clone, update, staged content, separate messages and removal")?
+}

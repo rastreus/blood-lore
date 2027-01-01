@@ -219,11 +219,26 @@ pub fn Repository.unstage(repo: Repository, paths: Vec<str>) -> Vec<FileChange> 
     unstaged
 }
 
-/// Commits all staged changes on the current branch with `message`.
-pub fn Repository.commit(repo: Repository, message: str) -> Revision needs { Capi, Sys } fails { Error } {
+/// Commits staged changes. Optional source messages are keyed by link mount path.
+/// Returns this repository's revision, unchanged for a layer-only commit.
+pub fn Repository.commit(repo: Repository, message: str, link_messages: Map<str, str> = Map.new()) -> Revision needs { Capi, Sys } fails { Error } {
     let events = provide { std.mem.Arena } {
         let g = build_globals(repo.path, repo.config)?
+        let paths: Vec<str> = []
+        let messages: Vec<str> = []
+        for k in link_messages.keys_view() { paths.push(k.clone()) }
+        paths.sort()
+        for path in paths {
+            let .Some(value) = link_messages.get_view(path) else { fail internal_error("missing link message") }
+            messages.push(value.to_owned())
+        }
+        let keys = text_array_from_vec(paths)?
+        defer text_array_release(move keys)
+        let values = text_array_from_vec(messages)?
+        defer text_array_release(move values)
         let args = CommitArgs {
+            link_paths: text_array_as_texts(keys)
+            link_messages: text_array_as_texts(values)
             message: to_text(message)?
             ..CommitArgs {}
         }
@@ -231,9 +246,15 @@ pub fn Repository.commit(repo: Repository, message: str) -> Revision needs { Cap
         Capi.revision_commit_async(g, args, move pump.callback())
         Pump.collect(move pump)?
     }
-    match assemble_commit_revision(events, repo.id) {
+    match assemble_commit_revision(events, repo.id, false) {
         .Some(rev) => rev
-        .None => fail internal_error("commit did not report a revision")
+        // A layer-only commit reports the layer revision and leaves the parent unchanged.
+        .None => {
+            for ev in events {
+                if ev.tag == LORE_EVENT_REVISION_COMMIT_REVISION { return repo.revision()? }
+            }
+            fail internal_error("commit did not report a revision")
+        }
     }
 }
 

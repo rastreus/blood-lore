@@ -1,0 +1,125 @@
+namespace lore
+
+@derive(Eq)
+pub struct SharedInstance {
+    pub id: [u8; 16]
+    pub path: str
+}
+
+@derive(Eq)
+pub struct SharedStore {
+    pub remote: Option<str>
+    pub path: str
+    pub instances: Vec<SharedInstance>
+}
+
+@derive(Eq)
+pub struct DefaultStore {
+    pub server_address: Option<str>
+    pub path: str
+    pub exists: bool
+}
+
+@derive(Eq)
+pub struct SharedConfiguration {
+    pub automatic: bool
+    pub defaults: Vec<DefaultStore>
+}
+
+priv fn decode_shared(ev: Event) -> Vec<SharedStore> fails { Error } {
+    let rows: Vec<SharedStore> = []
+    let at: u64 = 0
+    for ids in ev.blobs {
+        let n = ids.len() / 16
+        if ids.len() % 16 != 0 || at + 2 + n > ev.texts.len() { fail internal_error("invalid shared instance list") }
+        let instances: Vec<SharedInstance> = []
+        for i in 0..n {
+            instances.push(SharedInstance { id: copy_16(ids[i * 16..i * 16 + 16]), path: event_text(ev, at + 2 + i) })
+        }
+        rows.push(SharedStore {
+            remote: non_empty(event_text(ev, at))
+            // LIST records the containing directory. CREATE and INFO report the store itself.
+            path: std.path.normalize("${event_text(ev, at + 1)}/shared_store")
+            instances: move instances
+        })
+        at += 2 + n
+    }
+    if at != ev.texts.len() { fail internal_error("unpaired shared instance paths") }
+    rows
+}
+
+/// Pass the same directory to .Shared when creating or cloning. The returned path is deeper.
+pub fn create_shared_store(remote: Option<str>, directory: Option<str> = .None, make_default: bool = false, config: Repository.Config = Repository.Config {}) -> SharedStore needs { Capi, Sys } fails { Error } {
+    let recorded = remote.clone()
+    if remote is .Some(url) {
+        require_url(url, "shared store URL")?
+        if url.ends_with("/") { recorded = .Some(url[0..url.len() - 1].clone()) }
+    }
+    let root: Option<str> = match directory {
+        .None => .None
+        .Some(dir) => .Some(absolute_path(dir)?)
+    }
+    let created: Option<str> = .None
+    provide { std.mem.Arena } {
+        let g = build_store_globals(.None, config)?
+        let args = SharedStoreCreateArgs {
+            remote_url: to_optional_text(remote)?
+            path: to_optional_text(root)?
+            make_default: if make_default { 1 } else { 0 }
+            ..SharedStoreCreateArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.shared_store_create_async(g, args, move pump.callback())
+        Pump.each(move pump) { ev =>
+            if ev.tag == LORE_EVENT_SHARED_STORE_CREATE { created = non_empty(event_text(ev, 0)) }
+        }?
+    }
+    let .Some(path) = created else { fail internal_error("missing shared store path") }
+    SharedStore { remote: move recorded, path: std.path.normalize(path), instances: [] }
+}
+
+pub fn shared_stores(include_instances: bool = false) -> Vec<SharedStore> needs { Capi, Sys } fails { Error } {
+    let result: Option<Event> = .None
+    let g = Globals {}
+    let args = SharedStoreListArgs { include_instances: if include_instances { 1 } else { 0 }, ..SharedStoreListArgs {} }
+    let pump = Pump.open_or_fail()?
+    Capi.shared_store_list_async(g, args, move pump.callback())
+    Pump.each(move pump) { ev =>
+        if ev.tag == LORE_EVENT_SHARED_STORE_LIST { result = .Some(ev.clone()) }
+    }?
+    let .Some(ev) = result else { fail internal_error("missing shared store registry") }
+    decode_shared(ev)?
+}
+
+pub fn shared_configuration() -> SharedConfiguration needs { Capi, Sys } fails { Error } {
+    let result: Option<Event> = .None
+    let g = Globals {}
+    let args = SharedStoreInfoArgs {}
+    let pump = Pump.open_or_fail()?
+    Capi.shared_store_info_async(g, args, move pump.callback())
+    Pump.each(move pump) { ev =>
+        if ev.tag == LORE_EVENT_SHARED_STORE_INFO { result = .Some(ev.clone()) }
+    }?
+    let .Some(ev) = result else { fail internal_error("missing shared store registry") }
+    let n = std.bytes.load_u64_le(ev.data, 32)
+    if ev.texts.len() != 2 * n || ev.blobs.len() != 1 || ev.blobs[0].len() != n {
+        fail internal_error("unpaired shared store settings")
+    }
+    let defaults: Vec<DefaultStore> = []
+    for i in 0..n {
+        defaults.push(DefaultStore {
+            server_address: non_empty(event_text(ev, i))
+            path: std.path.normalize(event_text(ev, n + i))
+            exists: ev.blobs[0][i] != 0
+        })
+    }
+    SharedConfiguration { automatic: ev.data[0] != 0, defaults: move defaults }
+}
+
+pub fn set_shared_store_automatic(enabled: bool) needs { Capi, Sys } fails { Error } {
+    let g = Globals {}
+    let args = SharedStoreSetUseAutomaticallyArgs { enabled: if enabled { 1 } else { 0 }, ..SharedStoreSetUseAutomaticallyArgs {} }
+    let pump = Pump.open_or_fail()?
+    Capi.shared_store_set_use_automatically_async(g, args, move pump.callback())
+    Pump.each(move pump) { _ => () }?
+}

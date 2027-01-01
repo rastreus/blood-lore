@@ -82,6 +82,21 @@ pub struct Failure {
 /// Where `lore_string_t` fields sit in the union for events the core slice reads.
 priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
     match tag {
+        LORE_EVENT_LINK_BRANCH_CREATE => [0]
+        LORE_EVENT_LINK_CHANGE => [0]
+        LORE_EVENT_LINK_ENTRY => [24, 48, 120]
+        LORE_EVENT_LINK_INFO => [24, 48, 120]
+        LORE_EVENT_LINK_STAGED_ENTRY => [0]
+        LORE_EVENT_LAYER_ADD => [0, 32, 48]
+        LORE_EVENT_LAYER_ENTRY => [0, 32, 48]
+        LORE_EVENT_LAYER_REMOVE => [0, 32]
+        LORE_EVENT_LAYER_STAGED_ENTRY => [0]
+        LORE_EVENT_REPOSITORY_CONFIG_GET => [0, 16]
+        LORE_EVENT_REPOSITORY_STATE_DUMP_NODE => [0, 48]
+        LORE_EVENT_REPOSITORY_INSTANCE => [16, 32]
+        LORE_EVENT_MAINTENANCE => [0]
+        LORE_EVENT_SHARED_STORE_CREATE => [0]
+        LORE_EVENT_SERVICE_MESSAGE => [8]
         LORE_EVENT_COMPLETE => [16]
         LORE_EVENT_LOG => [16, 32]
         LORE_EVENT_BRANCH_PUSH => [0, 48]
@@ -219,6 +234,62 @@ priv fn send_remote_bytes(fd: i32, from: u64, len: u64) needs { Sys } {
     }
 }
 
+priv fn append_slice(mut out: std.bytes.Bytes, row: [u8], offset: u64) needs { Sys } {
+    push_remote_bytes(mut out, std.bytes.load_u64_le(row, offset), std.bytes.load_u64_le(row, offset + 8))
+}
+
+priv fn append_texts(mut out: std.bytes.Bytes, row: [u8], offset: u64) -> u64 needs { Sys } {
+    let ptr = std.bytes.load_u64_le(row, offset)
+    let n = std.bytes.load_u64_le(row, offset + 8)
+    for i in 0..n {
+        let item: [u8; 16] = [0; 16]
+        let _ = Sys.peek(mut item, ptr + i * 16, 16)
+        append_slice(mut out, item, 0)
+    }
+    n
+}
+
+/// Flatten the registry while its nested arrays are live. One blob of 16-byte instance IDs
+/// per store delimits the corresponding run of paths. INFO uses a single blob of existence flags.
+priv fn send_registry(fd: i32, tag: u32, data: [u8]) needs { Sys } {
+    let texts = std.bytes.Bytes.new()
+    let blobs = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let b: u64 = 0
+    if tag == LORE_EVENT_SHARED_STORE_LIST {
+        let ptr = std.bytes.load_u64_le(data, 0)
+        b = std.bytes.load_u64_le(data, 8)
+        for i in 0..b {
+            let row: [u8; 64] = [0; 64]
+            let _ = Sys.peek(mut row, ptr + i * 64, 64)
+            append_slice(mut texts, row, 0)
+            append_slice(mut texts, row, 16)
+            n += 2 + append_texts(mut texts, row, 32)
+            push_remote_bytes(mut blobs, std.bytes.load_u64_le(row, 48), 16 * std.bytes.load_u64_le(row, 56))
+        }
+    } else if tag == LORE_EVENT_SHARED_STORE_INFO {
+        n = append_texts(mut texts, data, 8)
+        n += append_texts(mut texts, data, 24)
+        // Uint8Array is also a pointer and a byte count.
+        append_slice(mut blobs, data, 40)
+        b = 1
+    } else {
+        append_slice(mut texts, data, 8)
+        append_slice(mut texts, data, 40)
+        n = 2 + append_texts(mut texts, data, 72)
+        n += append_texts(mut texts, data, 88)
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_le(tag)
+    head.push_u32_le(n.to_u32())
+    head.push_u32_le(b.to_u32())
+    head.push_u32_le(0)
+    head.push_bytes(data)
+    send(fd, head.view_of())
+    send(fd, texts.view_of())
+    send(fd, blobs.view_of())
+}
+
 /// Lore calls this from a thread of its own, one event at a time for each call. `context` is the
 /// write end of that call's pipe.
 @c_fn("blood_lore_event")
@@ -226,6 +297,10 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
     let raw: [u8; 304] = [0; 304]
     let _ = Sys.peek(mut raw, event.raw(), EVENT_BYTES)
     let tag = std.bytes.load_u32_le(raw, 0)
+    if tag == LORE_EVENT_SHARED_STORE_LIST || tag == LORE_EVENT_SHARED_STORE_INFO || tag == LORE_EVENT_SERVICE_STATUS {
+        send_registry(context.to_i32(), tag, raw[DATA..EVENT_BYTES])
+        return
+    }
     let at = texts_at(tag, raw)
 
     // Append the nested lore_string_array_t after the event's fixed strings.

@@ -186,6 +186,9 @@ def main():
         run = Path(directory)
         server_binary(run)
         env = dict(os.environ, PATH=f"{Path.home()}/.blood/bin:{os.environ['PATH']}")
+        for key in ("LORE_GLOBAL_PATH", "LORE_USE_SERVICE", "LORE_SERVICE_EXECUTABLE", "LORE_AUTH_PATH"):
+            env.pop(key, None)
+        env["LORE_SERVICE_SOCKET"] = f"blood_lore_{run.name}"
         subprocess.run(["blood", "build", "integration.main", "-o", run / "integration"], cwd=ROOT, env=env, check=True)
         (run / "lib").mkdir()
         shutil.copy2(ROOT / "lore/vendor/lib/liblore.dylib", run / "lib")

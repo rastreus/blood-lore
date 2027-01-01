@@ -1,0 +1,131 @@
+namespace lore
+
+@derive(Eq)
+pub struct ServiceMessage {
+    pub level: u32
+    pub text: str
+}
+
+@derive(Copy, Eq)
+pub enum ExternalRootState { Available, Unavailable, Interrupted, Unknown(u32) }
+
+@derive(Eq)
+pub struct ServiceStatus {
+    pub running: bool
+    pub executable: Option<str>
+    pub uptime_ms: u64
+    pub connections: u32
+    pub mounts: u32
+    pub process_id: u32
+    pub embedded: bool
+    pub external_root: Option<str>
+    pub external_state: ExternalRootState
+    pub external_leftovers: u32
+    pub mounted_directories: Vec<str>
+    pub mounted_paths: Vec<str>
+    pub messages: Vec<ServiceMessage>
+}
+
+pub fn service_status() -> ServiceStatus needs { Capi, Sys } fails { Error } {
+    let result: Option<Event> = .None
+    let messages: Vec<ServiceMessage> = []
+    let g = Globals {}
+    let args = ServiceStatusArgs {}
+    let pump = Pump.open_or_fail()?
+    Capi.service_status_async(g, args, move pump.callback())
+    Pump.each(move pump) { ev =>
+        match ev.tag {
+            LORE_EVENT_SERVICE_STATUS => result = .Some(ev.clone())
+            LORE_EVENT_SERVICE_MESSAGE => messages.push(ServiceMessage {
+                level: std.bytes.load_u32_le(ev.data, 0)
+                text: event_text(ev, 0)
+            })
+            _ => ()
+        }
+    }?
+    let .Some(ev) = result else { fail internal_error("missing service status") }
+    decode_service_status(ev, move messages)
+}
+
+priv fn decode_service_status(ev: Event, move messages: Vec<ServiceMessage>) -> ServiceStatus {
+    let directories: Vec<str> = []
+    let paths: Vec<str> = []
+    let split = 2 + std.bytes.load_u64_le(ev.data, 80)
+    for i in 2..ev.texts.len() {
+        if i < split { directories.push(event_text(ev, i)) }
+        else { paths.push(event_text(ev, i)) }
+    }
+    ServiceStatus {
+        running: ev.data[0] != 0
+        executable: non_empty(event_text(ev, 0))
+        uptime_ms: std.bytes.load_u64_le(ev.data, 24)
+        connections: std.bytes.load_u32_le(ev.data, 32)
+        mounts: std.bytes.load_u32_le(ev.data, 36)
+        process_id: std.bytes.load_u32_le(ev.data, 104)
+        embedded: ev.data[64] != 0
+        external_root: non_empty(event_text(ev, 1))
+        external_state: match std.bytes.load_u32_le(ev.data, 56) {
+            LORE_EXTERNAL_ROOT_STATE_AVAILABLE => .Available
+            LORE_EXTERNAL_ROOT_STATE_UNAVAILABLE => .Unavailable
+            LORE_EXTERNAL_ROOT_STATE_INTERRUPTED => .Interrupted
+            n => .Unknown(n)
+        }
+        external_leftovers: std.bytes.load_u32_le(ev.data, 60)
+        mounted_directories: move directories
+        mounted_paths: move paths
+        messages: move messages
+    }
+}
+
+/// Requests start of the configured external service. Library shutdown does not stop it.
+pub fn start_service() needs { Capi, Sys } fails { Error } {
+    let g = Globals {}
+    let args = ServiceStartArgs {}
+    let pump = Pump.open_or_fail()?
+    Capi.service_start_async(g, args, move pump.callback())
+    Pump.each(move pump) { _ => () }?
+}
+
+pub fn stop_service(force: bool = false) needs { Capi, Sys } fails { Error } {
+    let g = Globals { force: if force { 1 } else { 0 }, ..Globals {} }
+    let args = ServiceStopArgs {}
+    let pump = Pump.open_or_fail()?
+    Capi.service_stop_async(g, args, move pump.callback())
+    Pump.each(move pump) { _ => () }?
+}
+
+/// Persistent machine setting. None clears the executable.
+pub fn set_service_executable(path: Option<str>) needs { Capi, Sys } fails { Error } {
+    provide { std.mem.Arena } {
+        let g = Globals {}
+        let args = ServiceSetExecutableArgs { executable: to_optional_text(path)?, ..ServiceSetExecutableArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.service_set_executable_async(g, args, move pump.callback())
+        Pump.each(move pump) { _ => () }?
+    }
+}
+
+/// Persistent setting affecting even offline operations.
+pub fn set_service_automatic(enabled: bool) needs { Capi, Sys } fails { Error } {
+    let g = Globals {}
+    let args = ServiceSetUseAutomaticallyArgs { enabled: if enabled { 1 } else { 0 }, ..ServiceSetUseAutomaticallyArgs {} }
+    let pump = Pump.open_or_fail()?
+    Capi.service_set_use_automatically_async(g, args, move pump.callback())
+    Pump.each(move pump) { _ => () }?
+}
+
+/// Ask Lore to check a virtual-instance root move. Dry run only, so this cannot move files
+/// or restart a service. The library reports the plan through its log callback.
+pub fn preview_external_directory(path: str) -> Vec<LogEntry> needs { Capi, Sys } fails { Error } {
+    let logs: Vec<LogEntry> = []
+    provide { std.mem.Arena } {
+        let g = Globals { dry_run: 1, ..Globals {} }
+        let args = ServiceSetExternalDirectoryArgs { path: to_text(path)?, ..ServiceSetExternalDirectoryArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.service_set_external_directory_async(g, args, move pump.callback())
+        Pump.each_including_logs(move pump) { ev =>
+            if ev.log_entry() is .Some(entry) { logs.push(move entry) }
+        }?
+    }
+    logs
+}
