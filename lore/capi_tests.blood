@@ -1,0 +1,44 @@
+namespace lore
+
+// The numbers are `sizeof` and `offsetof` from Apple clang on arm64, over Lore 0.16.0's `lore.h`.
+// Run these with `--engine vm`: a native test binary links Lore, and looks for it where it isn't.
+
+test "argument structs are as large as the header's" {
+    assert std.mem.size_of<Text>() == 16
+    assert std.mem.size_of<Texts>() == 16
+    assert std.mem.size_of<Globals>() == 192
+    assert std.mem.size_of<CreateArgs>() == 72
+    assert std.mem.size_of<StageArgs>() == 24
+    assert std.mem.size_of<CommitArgs>() == 112
+    assert std.mem.size_of<StatusArgs>() == 24
+    assert std.mem.size_of<HistoryArgs>() == 48
+    assert std.mem.size_of<Callback>() == 16
+}
+
+test "fields after padding sit where the header puts them" {
+    assert std.mem.offset_of<Globals>("force") == 64
+    assert std.mem.offset_of<Globals>("max_connections") == 72
+    assert std.mem.offset_of<Globals>("search_nearest") == 80
+    assert std.mem.offset_of<Globals>("file_count_limit") == 88
+    assert std.mem.offset_of<Globals>("store_keep_alive") == 112
+    assert std.mem.offset_of<Globals>("store_keep_alive_seconds") == 120
+    assert std.mem.offset_of<Globals>("sync_data") == 128
+    assert std.mem.offset_of<Globals>("identity_token") == 136
+    assert std.mem.offset_of<Globals>("stats") == 168
+    assert std.mem.offset_of<Globals>("cancel_token") == 172
+    assert std.mem.offset_of<Globals>("event_interval_ms") == 176
+    assert std.mem.offset_of<Globals>("auth_mode") == 184
+    assert std.mem.offset_of<Globals>("no_block") == 190
+    assert std.mem.offset_of<CreateArgs>("vfs") == 48
+    assert std.mem.offset_of<CreateArgs>("use_shared_store") == 52
+    assert std.mem.offset_of<CreateArgs>("shared_store_path") == 56
+    assert std.mem.offset_of<StageArgs>("case_change") == 16
+    assert std.mem.offset_of<StageArgs>("scan") == 20
+    assert std.mem.offset_of<CommitArgs>("link") == 16
+    assert std.mem.offset_of<CommitArgs>("layer") == 64
+    assert std.mem.offset_of<StatusArgs>("count") == 6
+    assert std.mem.offset_of<StatusArgs>("paths") == 8
+    assert std.mem.offset_of<HistoryArgs>("date") == 32
+    assert std.mem.offset_of<HistoryArgs>("length") == 40
+    assert std.mem.offset_of<HistoryArgs>("only_branch") == 44
+}

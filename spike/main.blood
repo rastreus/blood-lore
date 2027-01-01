@@ -1,0 +1,185 @@
+/// The Phase 0 spike. Each step is a call into `liblore.dylib` from this process: the version, a
+/// new offline repository, one file staged and committed, then that commit read back two ways.
+///
+///   spike DIR     DIR must be empty or not yet exist
+namespace spike
+
+priv const NOTE: str = "note.txt"
+priv const MESSAGE: str = "Add a note from Blood"
+// An address that can never receive mail (RFC 2606)
+priv const WHO: str = "spike@blood-lore.invalid"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: spike DIR")
+        return 2
+    }
+    provide { lore.Capi, lore.Sys } {
+        try {
+            run(args[0])?
+            0
+        } catch {
+            lore.Failure { code, message } => complain("lore error $code: $message")
+            std.os.Errno { code } => complain("errno $code")
+            std.Malformed { at } => complain("malformed text at byte $at")
+            std.NotFound {} => complain("an event the step depends on never came")
+            Wrong { what } => complain("wrong: $what")
+            _ => ?
+        }
+    }
+}
+
+/// A step that ran, and whose answer is not the one it should have given.
+priv struct Wrong { what: str }
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("spike: $why")
+    1
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn run(dir: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Failure, std.os.Errno, std.Malformed, std.NotFound, std.sys.IoError, Wrong
+} {
+    say("1 version: ${lore.Capi.version().to_str()?}")?
+    say("  user directory: ${lore.Capi.user_directory().to_str()?}")?
+
+    std.sys.Fs.make_dir_all(dir)?
+    let made = create(dir)?
+    let repository = find(made, lore.REPOSITORY_CREATE)?
+    say("2 created: ${repository.texts[0]} at ${repository.texts[1]}, id ${hex(repository.data[0..16])}")?
+
+    std.sys.write_text("$dir/$NOTE", "Written by Blood, kept by Lore.\n")?
+    let staged = stage(dir)?
+    // Lore calls a stage that found nothing a success, and says so only in this event
+    if tally(staged, lore.PATH_IGNORE) != 0 { fail Wrong { what: "Lore ignored the path it was given" } }
+    let file = find(staged, lore.STAGE_FILE)?
+    say("3 staged: ${file.texts[1]}, action ${std.bytes.load_u32_le(file.data, 32)}")?
+    let revision = find(commit(dir)?, lore.COMMIT_REVISION)?
+    let id = hex(revision.data[32..64])
+    let number = std.bytes.load_u64_le(revision.data, 64)
+    say("  committed: revision $number, $id")?
+
+    let entry = history(dir)?
+    let seen = find(entry, lore.HISTORY_ENTRY)?
+    let seen_id = hex(seen.data[0..32])
+    say("4 history: revision ${std.bytes.load_u64_le(seen.data, 32)}, $seen_id")?
+    for m in entry {
+        if m.tag == lore.METADATA && m.texts.len() == 2 { say("    ${m.texts[0]}: ${m.texts[1]}")? }
+    }
+    if seen_id != id { fail Wrong { what: "history's newest revision is not the one committed" } }
+    if !says(entry, MESSAGE) { fail Wrong { what: "the commit message did not come back" } }
+
+    let now = status(dir)?
+    let at = find(now, lore.STATUS_REVISION)?
+    let count = find(now, lore.STATUS_COUNT)?
+    say("  status: ${at.texts[0]} at revision ${std.bytes.load_u64_le(at.data, 80)}, ${hex(at.data[48..80])}")?
+    say("    files in the tree: ${std.bytes.load_u64_le(count.data, 8)}, changed on disk: ${tally(now, lore.STATUS_FILE)}")?
+    if hex(at.data[48..80]) != id { fail Wrong { what: "status is not at the committed revision" } }
+    if std.bytes.load_u64_le(count.data, 8) != 1 || tally(now, lore.STATUS_FILE) != 0 {
+        fail Wrong { what: "the tree should hold one file, unchanged" }
+    }
+
+    // A call that must fail, to see an error cross over whole
+    let refused = try { let _ = commit(dir)?; "" } catch {
+        lore.Failure { code, message } => "$code, $message"
+        std.os.Errno { code } => fail std.os.Errno { code }
+        std.Malformed { at } => fail std.Malformed { at }
+    }
+    if refused == "" { fail Wrong { what: "a commit with nothing staged went through" } }
+    say("5 a second commit is refused: $refused")?
+    say("6 shutdown: ${lore.Capi.shutdown()}")?
+}
+
+priv fn globals(dir: str) -> lore.Globals needs { std.mem.Arena } fails { std.Malformed } {
+    lore.Globals {
+        repository_path: lore.Text.of(dir)?
+        // Without this, `note.txt` would be looked for beside whoever ran the spike
+        working_directory: lore.Text.of(dir)?
+        identity: lore.Text.of(WHO)?
+        offline: 1
+        ..lore.Globals {}
+    }
+}
+
+// In each of these everything that can fail comes before the pump is opened, so a pump is always
+// waited on, and waiting inside the arena keeps the arguments for longer than Lore asks.
+
+priv fn create(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails { lore.Failure, std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let g = globals(dir)?
+        let args = lore.CreateArgs { repository_url: lore.Text.of("spike")?, use_shared_store: lore.OWN_STORE, ..lore.CreateArgs {} }
+        let pump = lore.Pump.open()?
+        lore.Capi.create(g, args, move pump.callback())
+        lore.Pump.wait(move pump)?
+    }
+}
+
+priv fn stage(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails { lore.Failure, std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let g = globals(dir)?
+        // Lore wants a pointer to an array of strings, and the array has to sit still while it is read
+        let note = lore.Text.of(NOTE)?
+        let paths = lore.Sys.calloc(1, 16)
+        defer lore.Sys.free(paths)
+        let _ = lore.Sys.fill(paths, [note], 16)
+        let args = lore.StageArgs { paths: lore.Texts { at: paths, count: 1 }, ..lore.StageArgs {} }
+        let pump = lore.Pump.open()?
+        lore.Capi.stage(g, args, move pump.callback())
+        lore.Pump.wait(move pump)?
+    }
+}
+
+priv fn commit(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails { lore.Failure, std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let g = globals(dir)?
+        let args = lore.CommitArgs { message: lore.Text.of(MESSAGE)?, ..lore.CommitArgs {} }
+        let pump = lore.Pump.open()?
+        lore.Capi.commit(g, args, move pump.callback())
+        lore.Pump.wait(move pump)?
+    }
+}
+
+priv fn status(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails { lore.Failure, std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let g = globals(dir)?
+        let args = lore.StatusArgs { staged: 1, scan: 1, count: 1, ..lore.StatusArgs {} }
+        let pump = lore.Pump.open()?
+        lore.Capi.status(g, args, move pump.callback())
+        lore.Pump.wait(move pump)?
+    }
+}
+
+priv fn history(dir: str) -> Vec<lore.Event> needs { lore.Capi, lore.Sys } fails { lore.Failure, std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let g = globals(dir)?
+        let args = lore.HistoryArgs { length: 1, ..lore.HistoryArgs {} }
+        let pump = lore.Pump.open()?
+        lore.Capi.history(g, args, move pump.callback())
+        lore.Pump.wait(move pump)?
+    }
+}
+
+priv fn find(events: Vec<lore.Event>, tag: u32) -> view lore.Event from { events } fails { std.NotFound } {
+    for i in 0..events.len() {
+        if events[i].tag == tag { return events.get_view(i) ?? fail std.NotFound {} }
+    }
+    fail std.NotFound {}
+}
+
+priv fn tally(events: Vec<lore.Event>, tag: u32) -> u64 {
+    let n: u64 = 0
+    for e in events { if e.tag == tag { n += 1 } }
+    n
+}
+
+priv fn says(events: Vec<lore.Event>, text: str) -> bool {
+    for e in events { if e.tag == lore.METADATA && e.texts.contains(text) { return true } }
+    false
+}
+
+priv fn hex(bytes: [u8]) -> str { std.enc.hex_str(bytes) }

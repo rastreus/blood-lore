@@ -1,0 +1,7 @@
+/// Proves that Blood reaches Lore: a version, a repository, a commit, and the commit read back.
+Package {
+    name: "spike"
+    entry: "spike.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep { name: "lore", allow_ffi: true, caps: [] }]
+}

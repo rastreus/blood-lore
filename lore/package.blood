@@ -1,0 +1,20 @@
+/// Lore's C API, and the events its calls answer with. There is no C source in this package: each
+/// name under `symbols` is a Lore or system function that Blood calls itself.
+Package {
+    name: "lore"
+    version: "0.0.0"
+    caps: []
+    test_caps: []
+    ffi: Ffi {
+        symbols: [
+            "lore_*", "blood_lore_event",
+            // Copying out of Lore's memory, argument arrays, and the pipe a call's events cross
+            "memcpy", "calloc", "free", "pipe", "read", "write", "close",
+        ]
+        macos: Link {
+            libs: ["lore"]
+            lib_dirs: ["vendor/lib"]
+            ld_flags: ["-Wl,-rpath,@loader_path/lib"]
+        }
+    }
+}

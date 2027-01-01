@@ -1,0 +1,5 @@
+/// The bindings, and the program that proves they reach Lore.
+Workspace {
+    members: ["lore", "spike"]
+    toolchain: "0.0.30"
+}

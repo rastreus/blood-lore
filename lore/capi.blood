@@ -1,0 +1,151 @@
+/// The part of `lore.h` 0.16.0 that the spike calls, declared by hand against the header.
+/// `capi_tests.blood` holds sizes and offsets to what clang says of the same header.
+namespace lore
+
+/// `lore_string_t`. An empty one is a null pointer with length 0.
+@repr(C) @derive(Copy)
+pub struct Text {
+    pub at: u64 = 0
+    pub len: u64 = 0
+}
+
+/// A Lore string for `s`, which lives as long as the arena it is made in. Lore copies a call's
+/// arguments before the call returns, so the arena need only outlast the call that starts the work.
+pub fn Text.of(s: str) -> Text needs { std.mem.Arena } fails { std.Malformed } {
+    if s.is_empty() { return Text {} }
+    let c = std.ffi.CStr.from_str(s)?
+    Text { at: c.as_ptr(), len: s.len() }
+}
+
+/// `lore_string_array_t`.
+@repr(C) @derive(Copy)
+pub struct Texts {
+    pub at: u64 = 0
+    pub count: u64 = 0
+}
+
+/// `lore_global_args_t`. Lore asks for every byte to be zeroed, padding included, so the padding is
+/// spelled out here and in the other arguments. Leave it alone.
+@repr(C)
+pub struct Globals {
+    pub repository_path: Text = Text {}
+    pub working_directory: Text = Text {}
+    pub correlation_id: Text = Text {}
+    pub identity: Text = Text {}
+    pub force: u8 = 0
+    pub offline: u8 = 0
+    pub local: u8 = 0
+    pub remote: u8 = 0
+    pub dry_run: u8 = 0
+    pub pad_a: [u8; 3] = b"\x00\x00\x00"
+    pub max_connections: u32 = 0
+    pub search_limit: u32 = 0
+    pub search_nearest: u8 = 0
+    pub no_gc: u8 = 0
+    pub in_memory: u8 = 0
+    pub no_background_flush: u8 = 0
+    pub pad_b: u32 = 0
+    pub file_count_limit: u64 = 0
+    pub file_size_limit: u64 = 0
+    pub compress_task_limit: u64 = 0
+    pub store_keep_alive: u8 = 0
+    pub pad_c: [u8; 7] = b"\x00\x00\x00\x00\x00\x00\x00"
+    pub store_keep_alive_seconds: u64 = 0
+    pub sync_data: u8 = 0
+    pub cache: u8 = 0
+    pub pad_d: [u8; 6] = b"\x00\x00\x00\x00\x00\x00"
+    pub identity_token: Text = Text {}
+    pub access_token: Text = Text {}
+    pub stats: u32 = 0
+    pub cancel_token: u32 = 0
+    pub event_interval_ms: u64 = 0
+    pub auth_mode: u32 = 0
+    pub trust_remote: u8 = 0
+    pub fast_flush: u8 = 0
+    pub no_block: u8 = 0
+    pub pad_e: u8 = 0
+}
+
+/// `lore_repository_create_args_t`.
+@repr(C)
+pub struct CreateArgs {
+    pub repository_url: Text = Text {}
+    pub description: Text = Text {}
+    pub id: Text = Text {}
+    pub vfs: u32 = 0
+    pub use_shared_store: u32 = 0
+    pub shared_store_path: Text = Text {}
+}
+
+/// `LORE_SHARED_STORE_MODE_DISABLED`: a store of the repository's own, whatever the machine prefers.
+pub const OWN_STORE: u32 = 2
+
+/// `lore_file_stage_args_t`.
+@repr(C) @derive(Copy)
+pub struct StageArgs {
+    pub paths: Texts = Texts {}
+    pub case_change: u32 = 0
+    pub scan: u8 = 0
+    pub pad: [u8; 3] = b"\x00\x00\x00"
+}
+
+/// `lore_revision_commit_args_t`.
+@repr(C)
+pub struct CommitArgs {
+    pub message: Text = Text {}
+    pub link: Text = Text {}
+    pub link_paths: Texts = Texts {}
+    pub link_messages: Texts = Texts {}
+    pub layer: Text = Text {}
+    pub layer_paths: Texts = Texts {}
+    pub layer_messages: Texts = Texts {}
+}
+
+/// `lore_repository_status_args_t`.
+@repr(C) @derive(Copy)
+pub struct StatusArgs {
+    pub staged: u8 = 0
+    pub scan: u8 = 0
+    pub check_dirty: u8 = 0
+    pub reset: u8 = 0
+    pub sync_point: u8 = 0
+    pub revision_only: u8 = 0
+    pub count: u8 = 0
+    pub pad: u8 = 0
+    pub paths: Texts = Texts {}
+}
+
+/// `lore_revision_history_args_t`.
+@repr(C) @derive(Copy)
+pub struct HistoryArgs {
+    pub revision: Text = Text {}
+    pub branch: Text = Text {}
+    pub date: u64 = 0
+    pub length: u32 = 0
+    pub only_branch: u8 = 0
+    pub pad: [u8; 3] = b"\x00\x00\x00"
+}
+
+/// `lore_event_t`, whose layout depends on its tag. Blood only ever holds its address.
+@repr(C) @derive(Copy)
+pub struct EventData { priv opaque: u8 }
+
+/// `lore_event_callback_config_t`.
+@repr(C) @derive(Copy)
+pub struct Callback {
+    pub context: u64
+    pub func: std.ffi.CFn<fn(std.ffi.Ptr<EventData>, u64) -> ()>
+}
+
+/// Lore itself. A call to one of the `_async` functions returns at once, and the callback hears the
+/// rest from Lore's own threads.
+pub shareable extern service Capi {
+    fn version() -> std.ffi.CStr = "lore_version"
+    fn user_directory() -> std.ffi.CStr = "lore_user_directory"
+    fn shutdown() -> i32 = "lore_shutdown"
+    fn create(globals: Globals, args: CreateArgs, move callback: Callback) = "lore_repository_create_async"
+    fn stage(globals: Globals, args: StageArgs, move callback: Callback) = "lore_file_stage_async"
+    fn commit(globals: Globals, args: CommitArgs, move callback: Callback) = "lore_revision_commit_async"
+    fn status(globals: Globals, args: StatusArgs, move callback: Callback) = "lore_repository_status_async"
+    fn history(globals: Globals, args: HistoryArgs, move callback: Callback) = "lore_revision_history_async"
+}

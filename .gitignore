@@ -1,0 +1,8 @@
+# Local Blood cache and build output
+/.blood/
+/build/
+
+# Lore release artifacts, fetched by fetch-lore.sh and never committed
+/lore/vendor/
+
+.DS_Store
