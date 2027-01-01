@@ -17,7 +17,7 @@ Lore is the open source version control system from Epic Games, built for projec
 | Lore, repackaged for Blood | 0.16.0 | `lore/package.blood`, by SHA-256 |
 | Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
 
-Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata, tagged file dependencies, revision trees and direct content store access.
+Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata, tagged file dependencies, revision trees, direct content store access, file locks, notifications and logins.
 
 For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
 
@@ -28,7 +28,7 @@ You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools a
 Add the package, pinned to this commit or a later one:
 
 ```sh
-blood pkg add github:rastreus/blood-lore@e914f4f4f4aff922ba81db421bc18d3cf2d99d5a --path lore --allow-ffi --allow-callback blood_lore_event
+blood pkg add github:rastreus/blood-lore@a837615f2246abca7d43c20d7bc7c053103ee669 --path lore --allow-ffi --allow-callback blood_lore_event
 ```
 
 `--allow-ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. Add `caps: [.Fs, .Stdio]` to `package.blood` for this `main.blood`:
@@ -112,6 +112,31 @@ if !synced.server_answered { std.sys.Stdio.eprintln("No server. Using local hist
 
 An online `sync` succeeds even when the server can't be reached, so check `server_answered`. Push and clone fail with `Disconnected` instead.
 
+### Lock files and hear about changes
+
+Here `team` is a repository opened with `offline: false`.
+
+```blood
+let feed = team.subscribe()?
+let heard: Option<lore.Error> = try {
+    let _ = team.lock(["hero.png"])?
+    for held in team.locks()? { std.sys.Stdio.eprintln("${held.owner} has ${held.path}") }
+    let _ = team.unlock(["hero.png"])?
+    while feed.next(.Some(1000))? is .Some(update) {
+        if update is .Progress(change) { std.sys.Stdio.eprintln("$change") }
+    }
+    .None
+} catch { e => .Some(e) }
+lore.Subscription.close(move feed)
+if move heard is .Some(e) { fail e }
+```
+
+A lock stops other people locking the file. It doesn't stop them changing or pushing it: Lore 0.16.0 accepts the push. Locks also need a server that authenticates, because one that doesn't treats everyone as the same user.
+
+### Log in
+
+`lore.log_in_interactively` reports a page and code for the user to approve, and never opens a browser itself. `lore.log_in` takes a token and `lore.log_in_client` a client secret. Lore stores the login for later calls. To store nothing, set `identity_token` in the repository's configuration. See [Slice 6](docs/PHASE1.md#slice-6-locks-notifications-and-authentication) for what was tested and what wasn't.
+
 ### Walk trees and read or write bytes directly
 
 ```blood
@@ -175,7 +200,7 @@ sh test-native.sh                              # real-library integration suite
 
 `fetch-lore.sh` downloads Lore's own release, another 21 MB, for the generator's header and the library these scripts use.
 
-To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its path, then run `python3 test-server.py`. It checks the archive, runs a temporary server on loopback, then stops it and tests what each call does without one. It never downloads the server. Last verified 2027-01-01: see [what it proves](docs/PHASE1.md#verification).
+To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its path, then run `python3 test-server.py`. It checks the archive and runs two temporary servers on loopback, one of which demands logins from a stand-in identity provider. Then it stops them and tests what calls do without one. It never downloads the server. Last verified 2027-01-01: see [what it proves](docs/PHASE1.md#verification).
 
 | Path | What's there |
 | --- | --- |
@@ -194,8 +219,8 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
    3. **Done:** revisions, history, diffs, branches and merges
    4. **Done:** metadata and dependencies
    5. **Done:** revision trees and direct content store access
-   6. **Next:** locks, notifications and authentication
-   7. links, layers, shared stores, the background service and maintenance
+   6. **Done:** locks, notifications and authentication
+   7. **Next:** links, layers, shared stores, the background service and maintenance
 2. **Provenance and in-memory commits.** Record how a file was made, and commit bytes that never touch a working tree.
 3. **Integration demos** with bloodshot and blood-sound.
 

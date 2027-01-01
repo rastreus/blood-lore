@@ -1,6 +1,6 @@
 ---
 name: blood-lore
-description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, walk revision trees or read/write content directly via ContentStore without a checkout, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, walk revision trees or read/write content directly via ContentStore without a checkout, lock files, watch a repository for pushes and locks, log in to a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
 ---
 
 # Using `blood-lore`
@@ -17,7 +17,7 @@ Not affiliated with or endorsed by Epic Games.
 
 ## Add the dependency
 
-`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later. For revision trees and direct content store access use `e914f4f4f4aff922ba81db421bc18d3cf2d99d5a` or later.
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later. For revision trees and direct content store access use `e914f4f4f4aff922ba81db421bc18d3cf2d99d5a` or later. For locks, notifications, and logins use `a837615f2246abca7d43c20d7bc7c053103ee669` or later.
 
 ```sh
 blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
@@ -338,13 +338,76 @@ fn write_and_walk_direct(repo: lore.Repository, bytes: Vec<u8>) -> Vec<u8> needs
 - **Binary & address metadata:** `Tree.set_metadata` accepts all 7 `MetadataValue` variants including raw `.Binary` and `.Address`. The Slice 4 text setters (`set_revision_metadata`, `set_file_metadata`) still reject `.Binary` and `.Address` with `.NotSupported` (9).
 - **Direct store operations:** `ContentStore.open_in_memory()` / `repo.open_store()` expose `put`, `put_file`, `get`, `get_into`, `get_chunks`, `get_file`, `copy_content`, `upload`, `obliterate`, `publish` / `get_published*`, `mutable_load` / `mutable_store` / `compare_and_swap` / `mutable_list`, and `flush`. Repository helpers also expose `content_hashes`, `stored_content{,_at}`, `write_contents{,_at}`, and `obliterate{,_at}`. Note that `obliterate_at` requires the exact stored `(hash, context)` address, not the synthesized `file_id` context assigned by `Tree.add`.
 
+### Locks, notifications and logins (Slice 6)
+
+Locks and notifications need a repository opened with `offline: false`.
+
+```blood
+fn edit_exclusively(repo: lore.Repository, path: str, bytes: Vec<u8>) needs {
+    std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys
+} fails { lore.Error, std.sys.IoError } {
+    let _ = repo.lock([path.clone()])?
+    for held in repo.lock_status([path.clone()])? { std.sys.Stdio.eprintln("${held.owner} has ${held.path}") }
+    std.sys.Fs.write("${repo.path}/$path", bytes)?
+    let _ = repo.stage([path.clone()])?
+    let _ = repo.commit("Edit $path")?
+    let _ = repo.push()?
+    let _ = repo.unlock([path.clone()])?
+}
+```
+
+- **A lock is advisory.** It stops other users locking the file. Lore 0.16.0 still lets them commit and push it, so check `lock_status` before editing.
+- **Locks need a server that authenticates.** Without that every client is `<unknown>`, and can release anyone's lock.
+- `lock` is all or nothing. If somebody else holds a path it fails with `.Internal` (-1) and "resource already locked". A file must be staged or committed first (`.NodeNotFound`, 83). Locks belong to a branch: pass one as the second argument, or the current one is used.
+- **Release only paths you hold.** `unlock` fails with `.LockNotFound` (91) if any path has no lock, and Lore may or may not have released the others. Read `lock_status` afterwards.
+- `repo.locks(.{ owner: .Some("alice") })` filters by `branch`, `owner` or `path`. Lore refuses `owner` with `path`.
+
+```blood
+fn watch(repo: lore.Repository) needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error } {
+    let feed = repo.subscribe()?
+    let err: Option<lore.Error> = try {
+        while feed.next(.Some(2000))? is .Some(update) {
+            match update {
+                .Progress(.FilesLocked { paths, user_id, .. }) => std.sys.Stdio.eprintln("$user_id locked $paths")
+                .Progress(.BranchPushed { revision_number, user_id, .. }) => std.sys.Stdio.eprintln("$user_id pushed $revision_number")
+                _ => ()
+            }
+        }
+        .None
+    } catch { e => .Some(e) }
+    lore.Subscription.close(move feed)
+    if move err is .Some(e) { fail e }
+}
+```
+
+- `Subscription` is a `linear struct`: close it on every path. `next` returns `.None` when its time runs out or the subscription ended, and `is_open` tells which. `each` waits until your closure returns false or the subscription ends, and `repo.unsubscribe()` on another thread ends it.
+- It reports your own changes too. A process can have one subscription for each repository, clones included. Another fails with `.AlreadyExists` (59).
+- A subscription ends quietly when its server stops. Subscribe again, then `sync` to catch up.
+
+```blood
+fn sign_in(url: str) -> lore.User needs { std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error } {
+    lore.log_in_interactively(url, true) { update =>
+        if update is .Progress(.ApprovalRequested { url: page, user_code }) {
+            std.sys.Stdio.eprintln("Open $page and enter ${user_code ?? "no code"}")
+        }
+    }?
+}
+```
+
+- It blocks until the user approves, and never opens a browser. `true` reuses a login that is still valid.
+- Without a user: `lore.log_in(url, lore.Token.of(text))`, or `lore.log_in_client(url, id, secret)`. To store nothing, set `identity_token` or `access_token` in `Repository.Config` and leave `identity` out.
+- Lore stores a token without checking it. The first call that uses a bad one fails with `.NotAuthenticated` (16) or `.NotAuthorized` (17).
+- `repo.log_out()` also revokes the refresh token. `lore.log_out_at(service)` and `lore.clear_credentials()` only forget it. `lore.credentials()` lists what is stored. Showing a `Token` prints `Token(redacted)`.
+- Set `LORE_AUTH_STORE=fallback` in tests and CI, or Lore puts the store's key in the login keychain.
+
+**Online calls have no time limit.** If the server goes away while a process is connected, the next online call, `status` included, waits until the server is back. Use an `offline: true` handle for work that shouldn't wait.
+
 ### Roadmap (not yet in the high-level Blood API)
 
 Do not document or call these as high-level `lore.*` functions yet:
 
 | Phase / Slice | Scope |
 | --- | --- |
-| Phase 1 Slice 6 | Locks, notifications, authentication |
 | Phase 1 Slice 7 | Links, layers, shared-store management, background service, maintenance |
 | Phase 2 | Higher-level provenance helpers, in-memory commits, and `bloodshot`/`blood-sound` demos |
 

@@ -289,9 +289,99 @@ Verified 2027-01-01 with Blood 0.0.30, Lore 0.16.0+3224, and loopback `loreserve
   - Both `.Binary` and `.Address` revision metadata written via `Tree.set_metadata` survived `push` and `clone`.
 - **Two-writer and stopped-server regressions**: all untouched existing cases in `tests/integration/server.blood` stayed green.
 
+## Slice 6 locks, notifications and authentication
+
+The port follows lore-swift's `Repository+Locks.swift`, `Repository+Notifications.swift` and `Authentication.swift`.
+
+### Public API surface
+
+| Calls | Semantics |
+| --- | --- |
+| `repo.lock(paths, branch)` | `LockResult { acquired, already_owned }`. All or nothing. Branch defaults to the current one. |
+| `repo.unlock(paths, branch)` | The paths released. Fails with `LockNotFound` (91) if any has no lock. |
+| `repo.lock_status(paths, branch)`, `repo.locks(query)` | `Vec<FileLock>` with path, owner and time. Only `locks` reports the branch. `LockQuery` filters by branch, owner or path. |
+| `repo.subscribe()` | A linear `Subscription`, with `next(timeout_ms)`, `each`, `is_open` and `close`. It delivers the same `Update<T>` as push, clone and sync, here `Update<Notification>`, so log entries arrive in order with the changes. |
+| `repo.unsubscribe()` | Ends this process's subscription to the repository, whoever opened it. |
+| `Notification` | `BranchCreated`, `BranchDeleted`, `BranchPushed`, `FilesLocked`, `FilesUnlocked`, `RepositoryRenamed`. |
+| `lore.log_in`, `repo.log_in`, `lore.log_in_at` | Store a token for a server, the repository's server, or a named authentication service. |
+| `lore.log_in_client` | Log in with a client ID and secret. |
+| `lore.log_in_interactively`, `repo.log_in_interactively` | Report `LoginProgress` (`ApprovalRequested`, `Pending`) until the user approves. |
+| `repo.log_out`, `lore.log_out_at`, `lore.clear_credentials` | Drop stored logins. Only `repo.log_out` revokes refresh tokens. |
+| `lore.credentials`, `lore.local_users`, `repo.local_users` | Read the token store. Tokens come back only if you ask for them. |
+| `repo.users`, `repo.authorization` | Names from the server's directory, and the authorization token that calls present, with its claims. |
+| `Repository.Config.identity_token`, `.access_token` | Present a token on each call and store nothing. |
+
+`Token` shows as `Token(redacted)`. `reveal` gives the text.
+
+### Deliberate changes from lore-swift
+
+- C's release call takes an owner and an owner ID. Lore ignored both, even with the force flag, so `unlock` has neither.
+- lore-swift returns an empty list from a release that included a path without a lock. That hides a request that may have been partly carried out, so `unlock` fails.
+- A second subscription fails with `AlreadyExists`. In C it only ends without an error.
+- Interactive login always sets `no_browser`. The caller shows the page. Login can't be cancelled, and C's `auth_mode` isn't exposed.
+
+### Lock scenario
+
+`check_two_client_locks` in [`locks.blood`](../tests/integration/locks.blood) runs alice and bob on two clones against a server that checks their tokens:
+
+1. Alice locks `a.bin`. Bob sees her lock, with her name, the branch and the time.
+2. Bob's lock on `b.bin` and `a.bin` together fails, and takes nothing. His unlock fails too, as does one that names alice and sets force.
+3. Bob commits and pushes `a.bin` anyway. The push works and the lock stays.
+4. Alice releases, bob acquires, and alice sees bob's lock. Her subscription reports each step with who did it.
+5. A new process finds bob's lock and hands it back to alice.
+
+### Verified Lore 0.16.0 behaviors (Slice 6)
+
+Verified 2027-01-01 with Blood 0.0.30, Lore 0.16.0+3224 and loopback `loreserver` 0.16.0. Each has a regression test unless marked *probe*.
+
+**Locks**
+
+- **Locks aren't enforced.** See step 3 above.
+- **A server without authentication can't tell clients apart.** Every owner is `<unknown>`. A second client that locks a held file is told it already owns it, and can release it.
+- Locking a held file fails with `-1 resource already locked`, and releasing somebody else's with `-1 resource locked by somebody else`. Neither uses the registry's `LockNotOwned` (45). A refused request took nothing in 160 of 160 tries (*probe*).
+- **Releasing a mix of held and unheld paths is unpredictable** (*probe*). Lore reported success and no released paths in all 460 tries, but had often released something. With two held paths among four, 220 tries kept both 117 times, released both 37 times and released one 66 times. Lore doesn't say which. Requests for held paths alone released all of them in 60 of 60.
+- A file must be staged or committed: others fail with 83 (`NodeNotFound`), even offline. Locking on a missing branch fails with 87 (`BranchNotFound`), and `locks` on one with `-1 branch not found` (*probe*). `locks` with both an owner and a path fails with 3 (`InvalidArguments`).
+- Each branch has its own locks. An unpushed branch can have them too.
+- Without a remote, lock calls fail with 111 (`NoRemote`).
+
+**Notifications**
+
+- A client hears about its own changes. Locking a file you already hold also sends `FilesLocked`, with no paths and no branch.
+- Lore keeps one subscription for each repository in a process, clones included.
+- `NOTIFICATION_SUBSCRIBED` can arrive just after `COMPLETE`. `subscribe` waits for both and keeps any change that arrives meanwhile.
+- 240 unread notifications neither stalled other calls nor got lost. A reader that never reads will still fill the pipe in the end.
+- When the server stops, the subscription ends without an error.
+- Offline, `subscribe` fails with `-1 notifications not available when offline`. `unsubscribe` gives the same message, even online, if there is nothing to end.
+
+**Logins**
+
+- Lore stores expired and forged tokens without complaint. Using them fails with 16 (`NotAuthenticated`) and 17 (`NotAuthorized`). It does refuse malformed tokens, and ones whose domains don't cover the service (-1).
+- A denied login fails with 16, and one nobody approves with `-1 … expired before it was approved`.
+- Online, `repo.local_users` renews an expired token through its refresh token.
+- A server without authentication refuses logins with 9 (`NotSupported`), and `users` returns IDs as names.
+- Lore reads an empty server URL as the server of whatever repository the process is in, so the binding refuses one.
+
+**When the server goes away** (*probe*)
+
+- A process that was already connected doesn't get an error. `status`, `locks`, `lock`, `push` and `sync` were all still waiting after 45 seconds, with and without a subscription. When the server came back after 15 seconds, they all returned within a second. The push then failed with `-1 … Branch main already exists, use switch instead`.
+- Offline calls in the same process carried on normally.
+- A new process fails fast with 28 (`Disconnected`), as in [Slice 2](#verification).
+
+### What of authentication isn't proven
+
+The tests log in to a real `loreserver`, which checks tokens from [a stand-in OpenID Connect provider](../tests/integration/identity.py) on loopback. These parts are checked only against the header's shape:
+
+- Epic's own `ucs-auth` service. Its URLs are stored and listed, but nothing was sent to one.
+- Per-user permissions on a repository. Alice and bob could both use the one they shared.
+- Exchanging another kind of token for a `lore` one. Only the refusal of an unknown kind was seen.
+- `Session.is_service_account` and `refresh_expires_ms` with a value set by a real provider.
+
+### Verification
+
+`sh test-native.sh` covers the token store and the offline failures. `python3 test-server.py` runs the open server and the token-checking server at the same time. Both set `LORE_AUTH_STORE=fallback`, so the token store's key stays out of the login keychain.
+
 ### Handoff
 
 Remaining roadmap order:
-1. **Slice 6**: locks, notifications, and authentication.
-2. **Slice 7**: links, layers, shared-store management, background service, and maintenance.
-3. **Phase 2**: higher-level in-memory commits and provenance helpers, with `bloodshot` and `blood-sound` integration demos.
+1. **Slice 7**: links, layers, shared-store management, background service, and maintenance.
+2. **Phase 2**: higher-level in-memory commits and provenance helpers, with `bloodshot` and `blood-sound` integration demos.
