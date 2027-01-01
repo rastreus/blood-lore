@@ -95,6 +95,7 @@ priv fn build_globals(path: str, config: Repository.Config, force_offline: bool 
         identity: to_optional_text(config.identity)?
         offline: offline_flag
         max_connections: max_conn
+        event_interval_ms: config.event_interval_ms
         ..Globals {}
     }
 }

@@ -4,7 +4,7 @@
 
 Blood bindings for Lore, the version control system from Epic Games. They call Lore's own C library. This is not a port of Lore, it doesn't run the `lore` command, and it isn't affiliated with or endorsed by Epic Games.
 
-The [Phase 1 bindings](docs/PHASE1.md) provide generated raw C declarations, a repackaged native archive, and the Slice 1 core Blood API (errors, hardened event pump, IDs/metadata, repository create/open, stage/unstage/stage_move, commit, status, history). The Phase 0 spike remains intact.
+The [Phase 1 bindings](docs/PHASE1.md) provide generated raw C declarations, a repackaged native archive, and the Slice 1 core Blood API (errors, hardened event pump, IDs/metadata, repository create/open, stage/unstage/stage_move, commit, status, history). Slice 2 adds push, clone, sync, revision specifiers and caller-thread progress and log callbacks. The Phase 0 spike remains intact.
 
 ## Pins
 
@@ -58,6 +58,26 @@ Without that copy the program stops with `Library not loaded: @rpath/liblore.dyl
 | the first `blood build`, or `blood pkg fetch` | The 21 MB archive from this repository's `liblore-v0.16.0` release, checked against the SHA-256 in `lore/package.blood`. |
 | later builds, in any project | Nothing. The archive is cached by its digest. |
 
+## Remote operations
+
+Create the source with a repository URL as its name and an online configuration. Inside a function with `lore.Capi`, `lore.Sys` and `std.sys.Stdio` available, a first push and checkout look like this once the source has a commit.
+
+```blood
+let sent = source.push()?
+lore.configure_logging(lore.LORE_LOG_LEVEL_INFO)?
+let copy = lore.Repository.clone_with(url, path, lore.Repository.CloneOptions {}) { event =>
+    match event {
+        .Progress(p) => std.sys.Stdio.eprintln("Cloned ${p.files_cloned} of ${p.files_to_clone}")
+        .Log(entry) => std.sys.Stdio.eprintln(entry.message)
+    }
+}?
+let synced = copy.sync(lore.SyncOptions {
+    revision: .Some(lore.RevisionSpecifier.latest(sent.branch))
+})?
+```
+
+Use `Repository.Config { offline: false, event_interval_ms: 50 }` for an online source with a 50 ms interval. Zero lets Lore choose. Clone defaults to online and a local store. The plain calls are `push`, `Repository.clone_from` and `sync`. Their `push_with`, `Repository.clone_with` and `sync_with` counterparts deliver live updates and return the same result after the pipe drains. Keep callbacks short. See [the round trip](tests/integration/server.blood) and [Slice 2 notes](docs/PHASE1.md#slice-2-remote-operations).
+
 ## Build and run
 
 You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools, Python 3.9+ and Blood 0.0.30. The first run downloads two 21 MB archives: Lore's own release, which `fetch-lore.sh` unpacks into `lore/vendor/`, and the repackaged one pinned in `lore/package.blood`, which Blood links. You don't need Rust, a Lore server or the `lore` command.
@@ -80,14 +100,18 @@ sh examples/quickstart.sh                      # Slice 1 API walkthrough
 sh test-native.sh                              # real-library integration suite
 ```
 
+### Local server test
+
+Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its local path. With the library already cached, run `python3 test-server.py`. It verifies the archive, starts a temporary server on loopback, runs Blood against it and shuts it down. The runner never fetches the server.
+
 ## Layout
 
-- `lore/`: the bindings. Clang supplies the declarations in `capi.blood` and layout checks in `capi_tests.blood`. `events.blood` pumps events from Lore's threads over a pipe. `error.blood`, `ids.blood`, `types.blood`, `decode.blood`, `library.blood`, `call.blood`, and `repository.blood` provide the Slice 1 core API, with VM unit tests in `*_tests.blood`.
+- `lore/`: the bindings. Clang supplies the declarations in `capi.blood` and layout checks in `capi_tests.blood`. `events.blood` pumps events from Lore's threads over a pipe. `error.blood`, `ids.blood`, `types.blood`, `decode.blood`, `library.blood`, `call.blood`, and `repository.blood` provide the Slice 1 core API, with VM unit tests in `*_tests.blood`. `remote.blood` implements Slice 2.
 - `examples/quickstart/`: end-to-end walkthrough of the Slice 1 API.
 - `tests/integration/`: native real-library integration suite (workaround while `blood test --engine native` cannot stage `liblore.dylib` beside its cached runtime dylib).
 - `spike/`: the Phase 0 program.
 - `docs/SPIKE.md`: what the spike found, and the shape it recommends for Phase 1.
-- `docs/PHASE1.md`: generated declarations, repackaged archive, Slice 1 API notes, and Slice 2 handoff.
+- `docs/PHASE1.md`: generated declarations, repackaged archive, Slice 1 and 2 API notes and Slice 3 handoff.
 - `fetch-lore.sh`: rebuilds the Blood native archive in `build/` from Lore's release and installs it under `lore/vendor/`, which supplies the generator's header and the library the scripts copy beside each program. Both directories are ignored.
 
 ## Plan
@@ -95,13 +119,12 @@ sh test-native.sh                              # real-library integration suite
 0. **Spike.** Done: see [docs/SPIKE.md](docs/SPIKE.md).
 1. **Core bindings**, in the order lore-swift covers the API:
    1. errors, create, stage, commit, status — **Done**: see [docs/PHASE1.md](docs/PHASE1.md)
-   2. push, clone, sync, with progress
-   3. revisions, history, diffs
-   4. branches and merges
-   5. metadata and dependencies
-   6. revision trees and the content store
-   7. locks, notifications, authentication
-   8. links, layers, shared stores, the background service, maintenance
+   2. push, clone, sync with progress and logs (server verification pending)
+   3. revisions, history, diffs, branches and merges
+   4. metadata and dependencies
+   5. revision trees and the content store
+   6. locks, notifications, authentication
+   7. links, layers, shared stores, the background service, maintenance
 2. **Provenance and in-memory commits.** A Blood-idiomatic layer for recording how a file was made, and for committing bytes that never touch a working tree.
 3. **Integration demos**, with bloodshot-style assets and blood-sound renders.
 

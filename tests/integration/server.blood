@@ -1,0 +1,61 @@
+namespace integration
+
+priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let url = "$remote/blood-round-trip"
+    let config = lore.Repository.Config { identity: .Some(WHO), offline: false, event_interval_ms: 1 }
+    std.sys.Fs.make_dir_all("$base/source")?
+    let source = lore.Repository.create("$base/source", lore.Repository.CreateOptions {
+        name: url.clone()
+        config: config.clone()
+    })?
+    std.sys.write_text("${source.path}/note.txt", "first\n")?
+    let _ = source.stage(["note.txt"])?
+    let first = source.commit("First")?
+    let uploads: Vec<lore.PushProgress> = []
+    let pushed = source.push_with(lore.PushOptions {}) { update =>
+        if update is .Progress(p) { uploads.push(p) }
+    }?
+    expect(pushed.branch == "main" && pushed.remote == remote, "push", "wrong branch or remote")?
+    expect(pushed.revision == .Some(first.id) && pushed.revision_number == .Some(1), "push", "wrong revision")?
+    expect(!pushed.was_already_pushed && pushed.revision_count == 1, "push", "wrong count")?
+    let repeat_push = source.push()?
+    expect(repeat_push.was_already_pushed, "push", "repeat push sent new revisions")?
+    pass("push main@1 ${first.id} and repeat push (${uploads.len()} progress)")?
+
+    let downloads: Vec<lore.CloneProgress> = []
+    let copy = lore.Repository.clone_with(url, "$base/copy", lore.Repository.CloneOptions {
+        config: lore.Repository.Config { identity: .Some("reader@blood-lore.invalid"), offline: false, event_interval_ms: 1 }
+        revision: .Some(lore.RevisionSpecifier.number(1, "main"))
+    }) { update =>
+        if update is .Progress(p) { downloads.push(p) }
+    }?
+    let status = copy.status()?
+    expect(copy.id == source.id && status.revision == .Some(first.id), "clone", "wrong repository or revision")?
+    let bytes = std.sys.Fs.read("${copy.path}/note.txt")?
+    expect(bytes == std.bytes.of_str("first\n"), "clone", "wrong file bytes")?
+    expect(!downloads.is_empty(), "clone", "missing progress")?
+    let last = downloads[downloads.len() - 1]
+    expect(last.files_cloned == 1 && last.discovery_complete, "clone", "incomplete file count")?
+    pass("clone main@1, repository id and file bytes match (${downloads.len()} progress)")?
+
+    std.sys.write_text("${source.path}/note.txt", "second revision\n")?
+    let _ = source.stage(["note.txt"])?
+    let second = source.commit("Second")?
+    let next = source.push(lore.PushOptions { branch: .Some("main") })?
+    expect(next.revision == .Some(second.id), "push", "wrong second revision")?
+    let updates: Vec<lore.SyncProgress> = []
+    let synced = copy.sync_with(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.latest("main")) }) { update =>
+        if update is .Progress(p) { updates.push(p) }
+    }?
+    expect(synced.revision == .Some(second.id) && synced.revision_number == 2, "sync", "wrong revision")?
+    expect(!synced.is_merge && !synced.has_conflicts, "sync", "unexpected merge")?
+    let after = copy.status()?
+    let contents = std.sys.Fs.read("${copy.path}/note.txt")?
+    expect(after.revision == .Some(second.id) && after.files.is_empty(), "sync", "unclean or wrong revision")?
+    expect(contents == std.bytes.of_str("second revision\n"), "sync", "wrong file bytes")?
+    let unchanged = copy.sync()?
+    expect(unchanged == synced, "sync", "no-op lost target")?
+    pass("sync main@2 ${second.id}, clean tree and file bytes match (${updates.len()} progress)")?
+}

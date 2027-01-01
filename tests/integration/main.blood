@@ -9,13 +9,20 @@ priv const WHO: str = "integration@blood-lore.invalid"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() != 1 {
-        std.sys.Stdio.eprintln("usage: integration SCRATCH_DIR")
+    if args.len() != 1 && args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: integration SCRATCH_DIR [LOCAL_PORT]")
         return 2
     }
     provide { lore.Live } {
         try {
-            run_all(args[0])?
+            if args.len() == 2 {
+                let port = std.num.parse_u64(args[1]) ?? 0
+                if port == 0 || port > 65535 { return fail_line("invalid local port") }
+                round_trip(args[0], "lore://127.0.0.1:$port")?
+                lore.shutdown()?
+            } else {
+                run_all(args[0])?
+            }
             0
         } catch {
             lore.Error { code, kind, message, trace } => {
@@ -289,7 +296,62 @@ priv fn run_all(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sy
     pass("clean and dirty repository status")?
     count += 1
 
-    // 12. Shutdown (and verify ShutDown error after shutdown)
+    // 12. Exercise the same callbacks without needing a server.
+    let local = make_repo(base, "repo-sync")?
+    std.sys.write_text("${local.path}/a", "one")?
+    let _ = local.stage(["a"])?
+    let one = local.commit("One")?
+    std.sys.write_text("${local.path}/a", "second")?
+    let _ = local.stage(["a"])?
+    let two = local.commit("Two")?
+    lore.configure_logging(lore.LORE_LOG_LEVEL_DEBUG)?
+    let logs: Vec<lore.LogEntry> = []
+    let updates: Vec<lore.SyncProgress> = []
+    let back = local.sync_with(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.number(1, "main")) }) { event =>
+        match event {
+            .Progress(progress) => updates.push(progress)
+            .Log(entry) => logs.push(entry.clone())
+        }
+    }?
+    lore.configure_logging(lore.LORE_LOG_LEVEL_NONE)?
+    expect(back.revision == .Some(one.id) && back.revision_number == 1, "sync", "wrong numbered revision")?
+    expect(!updates.is_empty(), "sync", "missing file progress")?
+    expect(!logs.is_empty() && !logs[0].message.is_empty(), "logging", "missing sync diagnostics")?
+    let again = local.sync(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.id(one.id)) })?
+    expect(again == back, "sync", "no-op sync by id lost target")?
+    let latest = local.sync(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.latest()) })?
+    expect(latest.revision == .Some(two.id), "sync", "wrong latest revision")?
+    pass("offline sync by number, id and latest (${updates.len()} progress, ${logs.len()} logs)")?
+    count += 1
+
+    let blocked = try {
+        let _ = local.push()?
+        false
+    } catch {
+        lore.Error { kind, .. } => kind == .InvalidArguments
+    }
+    expect(blocked, "push", "offline push should fail before contacting a server")?
+    let online = lore.Repository.open(local.path, lore.Repository.Config { offline: false })?
+    let refused = try {
+        let _ = online.push()?
+        false
+    } catch {
+        lore.Error { code, kind, .. } => code == 111 && kind == .NoRemote
+    }
+    expect(refused, "push", "expected NoRemote (111)")?
+    let invalid = try {
+        let _ = lore.Repository.clone_from("lore://127.0.0.1:1/test", "$base/invalid", lore.Repository.CloneOptions {
+            config: lore.Repository.Config { offline: true }
+        })?
+        false
+    } catch {
+        lore.Error { kind, .. } => kind == .InvalidArguments
+    }
+    expect(invalid, "clone", "offline clone should fail before contacting a server")?
+    pass("push without remote (111) and offline clone guard")?
+    count += 1
+
+    // 14. Shutdown    // 13. Shutdown (and verify ShutDown error after shutdown)
     lore.shutdown()?
     let after_shutdown: Option<lore.Error> = try {
         let _ = h_repo.status()?

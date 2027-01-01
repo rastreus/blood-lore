@@ -1,0 +1,255 @@
+namespace lore
+
+/// Lore also accepts raw specifiers such as branch@hash.
+@derive(Eq)
+pub struct RevisionSpecifier { pub raw: str }
+
+pub fn RevisionSpecifier.id(id: RevisionId) -> RevisionSpecifier {
+    RevisionSpecifier { raw: id.to_hex() }
+}
+
+pub fn RevisionSpecifier.number(number: u64, branch: str = "") -> RevisionSpecifier {
+    RevisionSpecifier { raw: "$branch@$number" }
+}
+
+pub fn RevisionSpecifier.latest(branch: str = "") -> RevisionSpecifier {
+    RevisionSpecifier { raw: "$branch@LATEST" }
+}
+
+impl std.Show for RevisionSpecifier {
+    fn show(spec: RevisionSpecifier, mut s: str) { s.push(spec.raw) }
+}
+
+priv fn revision_text(spec: Option<RevisionSpecifier>) -> Text needs { std.mem.Arena } fails { Error } {
+    match spec {
+        .None => Text {}
+        .Some(value) => to_text(value.raw)?
+    }
+}
+
+/// Delivered in pipe order before the operation returns its result.
+pub enum Update<T> {
+    Progress(T)
+    Log(LogEntry)
+}
+
+@derive(Eq)
+pub struct PushOptions {
+    pub branch: Option<str> = .None
+    pub allow_fast_forward: bool = false
+}
+
+@derive(Eq)
+pub struct PushResult {
+    pub remote: str = ""
+    pub branch: str = ""
+    pub revision: Option<RevisionId> = .None
+    pub revision_number: Option<u64> = .None
+    pub revision_count: u64 = 0
+    pub was_already_pushed: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct PushProgress {
+    pub fragments_transferred: u64
+    pub fragments_to_transfer: u64
+    pub bytes_transferred: u64
+    pub bytes_to_transfer: u64
+}
+
+@derive(Eq)
+pub struct Repository.CloneOptions {
+    pub revision: Option<RevisionSpecifier> = .None
+    pub store: StoreLocation = .Local
+    pub config: Repository.Config = Repository.Config { offline: false }
+}
+
+@derive(Copy, Eq)
+pub struct CloneProgress {
+    pub files_cloned: u64
+    pub files_to_clone: u64
+    pub bytes_transferred: u64
+    pub bytes_to_transfer: u64
+    pub discovery_complete: bool
+}
+
+@derive(Eq)
+pub struct SyncOptions {
+    pub revision: Option<RevisionSpecifier> = .None
+    pub discard_local_changes: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct SyncResult {
+    pub revision: Option<RevisionId>
+    pub revision_number: u64
+    pub is_merge: bool
+    pub has_conflicts: bool
+}
+
+@derive(Copy, Eq)
+pub struct SyncProgress {
+    pub files_updated: u64
+    pub files_to_update: u64
+    pub files_deleted: u64
+    pub files_to_delete: u64
+    pub bytes_written: u64
+    pub bytes_to_write: u64
+    pub discovery_complete: bool
+}
+
+priv fn decode_push(ev: Event, id: RepositoryId, mut result: PushResult) -> Option<PushProgress> {
+    let d = ev.data.view_of()
+    match ev.tag {
+        LORE_EVENT_BRANCH_PUSH => {
+            if d[146] == 0 && d[147] == 0 && repo_id_from_slice(d[16..32]) == .Some(id) {
+                result.remote = event_text(ev, 0)
+                result.branch = event_text(ev, 1)
+                result.revision_count = std.bytes.load_u64_le(d, 136)
+                result.was_already_pushed = d[144] != 0
+            }
+        }
+        LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END => {
+            if repo_id_from_slice(d[0..16]) == .Some(id) {
+                result.revision = revision_id_from_slice(d[64..96])
+                result.revision_number = .Some(std.bytes.load_u64_le(d, 96))
+            }
+        }
+        LORE_EVENT_BRANCH_PUSH_FRAGMENT_PROGRESS => return .Some(PushProgress {
+            fragments_transferred: std.bytes.load_u64_le(d, 32)
+            fragments_to_transfer: std.bytes.load_u64_le(d, 40)
+            bytes_transferred: std.bytes.load_u64_le(d, 48)
+            bytes_to_transfer: std.bytes.load_u64_le(d, 56)
+        })
+        _ => ()
+    }
+    .None
+}
+
+priv fn decode_clone_progress(ev: Event) -> Option<CloneProgress> {
+    let offset: u64 = match ev.tag {
+        LORE_EVENT_REPOSITORY_CLONE_PROGRESS => 0
+        LORE_EVENT_REPOSITORY_CLONE_END => 48
+        _ => return .None
+    }
+    .Some(CloneProgress {
+        files_cloned: std.bytes.load_u64_le(ev.data, offset)
+        files_to_clone: std.bytes.load_u64_le(ev.data, offset + 24)
+        bytes_transferred: std.bytes.load_u64_le(ev.data, offset + 48)
+        bytes_to_transfer: std.bytes.load_u64_le(ev.data, offset + 56)
+        discovery_complete: ev.data[offset + 64] != 0
+    })
+}
+
+priv fn decode_sync(ev: Event, mut target: Option<SyncResult>, mut revision: Option<SyncResult>) -> Option<SyncProgress> {
+    let d = ev.data.view_of()
+    match ev.tag {
+        LORE_EVENT_REVISION_SYNC_TARGET => {
+            target = .Some(SyncResult {
+                revision: revision_id_from_slice(d[104..136])
+                revision_number: std.bytes.load_u64_le(d, 136)
+                is_merge: false
+                has_conflicts: false
+            })
+        }
+        LORE_EVENT_REVISION_SYNC_REVISION => {
+            revision = .Some(SyncResult {
+                revision: revision_id_from_slice(d[16..48])
+                revision_number: std.bytes.load_u64_le(d, 48)
+                is_merge: d[56] != 0
+                has_conflicts: d[57] != 0
+            })
+        }
+        LORE_EVENT_REVISION_SYNC_PROGRESS => return .Some(SyncProgress {
+            files_updated: std.bytes.load_u64_le(d, 0)
+            files_to_update: std.bytes.load_u64_le(d, 8)
+            files_deleted: std.bytes.load_u64_le(d, 16)
+            files_to_delete: std.bytes.load_u64_le(d, 24)
+            bytes_written: std.bytes.load_u64_le(d, 48)
+            bytes_to_write: std.bytes.load_u64_le(d, 56)
+            discovery_complete: d[64] != 0
+        })
+        _ => ()
+    }
+    .None
+}
+
+pub fn Repository.push(repo: Repository, options: PushOptions = PushOptions {}) -> PushResult needs { Capi, Sys } fails { Error } {
+    repo.push_with(options) { _ => () }?
+}
+
+pub fn Repository.push_with(repo: Repository, options: PushOptions, update: Update<PushProgress> -> ()) -> PushResult needs { Capi, Sys } fails { Error } {
+    if repo.config.offline { fail invalid_arguments("push requires an online configuration") }
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = BranchPushArgs {
+            branch: to_optional_text(options.branch)?
+            fast_forward_merge: if options.allow_fast_forward { 1 } else { 0 }
+            ..BranchPushArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.branch_push_async(g, args, move p.callback())
+        move p
+    }
+    let result = PushResult {}
+    Pump.each_including_logs(move pump) { ev =>
+        if ev.log_entry() is .Some(entry) { update(.Log(move entry)) }
+        else if decode_push(ev, repo.id, mut result) is .Some(progress) { update(.Progress(progress)) }
+    }?
+    result
+}
+
+pub fn Repository.clone_from(url: str, path: str, options: Repository.CloneOptions = Repository.CloneOptions {}) -> Repository needs { Capi, Sys } fails { Error } {
+    Repository.clone_with(url, path, options) { _ => () }?
+}
+
+pub fn Repository.clone_with(url: str, path: str, options: Repository.CloneOptions, update: Update<CloneProgress> -> ()) -> Repository needs { Capi, Sys } fails { Error } {
+    if options.config.offline { fail invalid_arguments("clone requires an online configuration") }
+    let abs = absolute_path(path)?
+    let (mode, store) = store_settings(options.store)?
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(abs, options.config)?
+        let args = RepositoryCloneArgs {
+            repository_url: to_text(url)?
+            revision: revision_text(options.revision)?
+            use_shared_store: mode
+            shared_store_path: to_optional_text(store)?
+            ..RepositoryCloneArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.repository_clone_async(g, args, move p.callback())
+        move p
+    }
+    Pump.each_including_logs(move pump) { ev =>
+        if ev.log_entry() is .Some(entry) { update(.Log(move entry)) }
+        else if decode_clone_progress(ev) is .Some(progress) { update(.Progress(progress)) }
+    }?
+    Repository.open(abs, options.config)?
+}
+
+pub fn Repository.sync(repo: Repository, options: SyncOptions = SyncOptions {}) -> SyncResult needs { Capi, Sys } fails { Error } {
+    repo.sync_with(options) { _ => () }?
+}
+
+pub fn Repository.sync_with(repo: Repository, options: SyncOptions, update: Update<SyncProgress> -> ()) -> SyncResult needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RevisionSyncArgs {
+            revision: revision_text(options.revision)?
+            reset: if options.discard_local_changes { 1 } else { 0 }
+            ..RevisionSyncArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_sync_async(g, args, move p.callback())
+        move p
+    }
+    let target: Option<SyncResult> = .None
+    let revision: Option<SyncResult> = .None
+    Pump.each_including_logs(move pump) { ev =>
+        if ev.log_entry() is .Some(entry) { update(.Log(move entry)) }
+        else if decode_sync(ev, mut target, mut revision) is .Some(progress) { update(.Progress(progress)) }
+    }?
+    if move revision is .Some(value) { return value }
+    if move target is .Some(value) { return value }
+    fail internal_error("sync did not report a revision or target")
+}

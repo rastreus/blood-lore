@@ -1,0 +1,89 @@
+namespace lore
+
+test "revision specifiers retain raw text and use Lore branch syntax" {
+    assert RevisionSpecifier.number(42).raw == "@42"
+    assert RevisionSpecifier.number(2, "feature/雪").raw == "feature/雪@2"
+    assert RevisionSpecifier.latest().raw == "@LATEST"
+    assert RevisionSpecifier.latest("main").raw == "main@LATEST"
+    let id = RevisionId.from_bytes([171; 32])?
+    assert RevisionSpecifier.id(id).raw == id.to_hex()
+    let raw = RevisionSpecifier { raw: "main@$id" }
+    assert "$raw" == "main@$id"
+}
+
+test "push ignores interleaved linked results and preserves large counters" {
+    let result = PushResult {}
+    let id = RepositoryId.from_bytes([1; 16])?
+    let begin = blank_event(LORE_EVENT_BRANCH_PUSH, ["lore://host", "main"])
+    for i in 16..32 { begin.data[i] = 1 }
+    put_u64_le(mut begin.data, 136, 3)
+    begin.data[146] = 1
+    let _ = decode_push(begin, id, mut result)
+    assert result.branch.is_empty()
+    begin.data[146] = 0
+    let _ = decode_push(begin, id, mut result)
+    assert result.remote == "lore://host" && result.branch == "main"
+    assert result.revision_count == 3 && !result.was_already_pushed
+    let end = blank_event(LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END)
+    for i in 0..16 { end.data[i] = 1 }
+    fill_seq(mut end.data, 64, 32, 1)
+    put_u64_le(mut end.data, 96, 7)
+    let _ = decode_push(end, id, mut result)
+    let expected = RevisionId.from_bytes(end.data[64..96])?
+    end.data[0] = 2
+    end.data[64] = 3
+    put_u64_le(mut end.data, 96, 9)
+    let _ = decode_push(end, id, mut result)
+    assert result.revision == .Some(expected) && result.revision_number == .Some(7)
+    let ev = blank_event(LORE_EVENT_BRANCH_PUSH_FRAGMENT_PROGRESS)
+    put_u64_le(mut ev.data, 32, 1)
+    put_u64_le(mut ev.data, 40, 2)
+    put_u64_le(mut ev.data, 48, 4294967297)
+    put_u64_le(mut ev.data, 56, std.u64.MAX)
+    let .Some(p) = decode_push(ev, id, mut result) else { assert false }
+    assert p.fragments_transferred == 1 && p.fragments_to_transfer == 2
+    assert p.bytes_transferred == 4294967297 && p.bytes_to_transfer == std.u64.MAX
+}
+
+test "clone progress and end carry counts at different offsets" {
+    for tag in [LORE_EVENT_REPOSITORY_CLONE_PROGRESS, LORE_EVENT_REPOSITORY_CLONE_END] {
+        let ev = blank_event(tag)
+        let at: u64 = if tag == LORE_EVENT_REPOSITORY_CLONE_END { 48 } else { 0 }
+        put_u64_le(mut ev.data, at, 3)
+        put_u64_le(mut ev.data, at + 24, 5)
+        put_u64_le(mut ev.data, at + 48, 600)
+        put_u64_le(mut ev.data, at + 56, 700)
+        ev.data[at + 64] = 1
+        let .Some(p) = decode_clone_progress(ev) else { assert false }
+        assert p.files_cloned == 3 && p.files_to_clone == 5
+        assert p.bytes_transferred == 600 && p.bytes_to_transfer == 700 && p.discovery_complete
+    }
+}
+
+test "sync keeps merge flags separate from target and reports file work" {
+    let target: Option<SyncResult> = .None
+    let revision: Option<SyncResult> = .None
+    let ev = blank_event(LORE_EVENT_REVISION_SYNC_REVISION)
+    ev.data[56] = 1
+    ev.data[57] = 1
+    let _ = decode_sync(ev, mut target, mut revision)
+    let .Some(r) = revision else { assert false }
+    assert r.is_merge && r.has_conflicts && r.revision.is_none() && target.is_none()
+    let work = blank_event(LORE_EVENT_REVISION_SYNC_PROGRESS)
+    for i in 0..8 { put_u64_le(mut work.data, i * 8, i + 1) }
+    work.data[64] = 1
+    let .Some(p) = decode_sync(work, mut target, mut revision) else { assert false }
+    assert p.files_updated == 1 && p.files_to_update == 2
+    assert p.files_deleted == 3 && p.files_to_delete == 4
+    assert p.bytes_written == 7 && p.bytes_to_write == 8 && p.discovery_complete
+}
+
+test "log forwarding preserves numeric fields and both strings" {
+    let ev = blank_event(LORE_EVENT_LOG, ["src:1", "message"])
+    put_u32_le(mut ev.data, 0, LORE_LOG_LEVEL_WARN)
+    put_u32_le(mut ev.data, 4, 123)
+    put_u64_le(mut ev.data, 8, 12345678901)
+    let .Some(log) = ev.log_entry() else { assert false }
+    assert log.level == LORE_LOG_LEVEL_WARN && log.category == 123
+    assert log.timestamp == 12345678901 && log.location == "src:1" && log.message == "message"
+}

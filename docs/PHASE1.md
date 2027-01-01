@@ -16,7 +16,7 @@ The generator reads `lore/vendor/include/lore.h` directly with clang targeting a
 
 - `lore/capi.blood` declares all 356 functions, including 172 synchronous and 172 asynchronous operations plus 12 utilities. Drop the `lore_` prefix to get the service method, for example `Capi.repository_create_async`. The package passes configuration structs by pointer and the callback by value. Typedefs resolve to their underlying types. Pointer fields hold 64-bit addresses. The 424 constants include 423 values from 25 enums (262 event tags) and the interface version.
 - `lore/capi_tests.blood` checks every named struct's size, alignment and field offsets for 524 structs. The original two spike tests remain in `lore/spike_layout_tests.blood` with their independent expected values. Run `blood test lore --engine vm`.
-- Argument defaults zero every byte, including explicit padding. Keep borrowed byte buffers alive until COMPLETE. Only the spike's event subset has string copying in `receive`. Extend that code before using new pointer-bearing events. A copied address expires when the callback returns.
+- Argument defaults zero every byte, including explicit padding. Keep borrowed byte buffers alive until COMPLETE. Only events listed in `texts_at` have string copying in `receive`. Extend that code before using new pointer-bearing events. A copied address expires when the callback returns.
 
 ### Four marked skips
 
@@ -100,9 +100,30 @@ Ported from `lore-swift` into idiomatic Blood, targeting offline-first local wor
 - Pure-Blood and ABI layout tests run via `blood test lore --engine vm`.
 - Real-library integration tests run via `sh test-native.sh` (`tests/integration/`), which copies `liblore.dylib` into `build/lib/` beside the built test binary.
 
-### Next slice (Slice 2)
+## Slice 2 remote operations
 
-- Remote operations: `push`, `clone`, `sync` with live progress callbacks built on `Pump.each` and `event_interval_ms`.
-- `RevisionSpecifier` (hash, `branch@number`, `branch@LATEST`).
-- Log event forwarding hook (currently skipped cleanly in `Pump.each`).
-- Integration tests against a local `loreserver`.
+The manual port follows lore-swift’s `Repository+Remote.swift`, `Repository+Create.swift`, `RevisionSpecifier.swift` and the log dispatch in `Library.swift`. Blood 0.0.30’s porting tool has no Swift FFI frontend. The reference integration cases informed the assertions in `tests/integration/server.blood`.
+
+| Plain call | With live updates | Result |
+| --- | --- | --- |
+| `repo.push(options)` | `repo.push_with(options) { update => … }` | `PushResult` with remote, branch, optional sent revision and number, count and already-pushed flag |
+| `Repository.clone_from(url, path, options)` | `Repository.clone_with(url, path, options) { update => … }` | `Repository` validated by offline open, including its cached ID |
+| `repo.sync(options)` | `repo.sync_with(options) { update => … }` | `SyncResult` with optional revision, number, merge and conflict flags |
+
+Plain calls accept omitted options. `PushOptions` selects a branch and optionally allows a fast-forward merge. `Repository.CloneOptions` selects a store, configuration and revision. `SyncOptions` selects a revision and optionally discards local changes. Defaults preserve local changes and use the latest revision on the current branch (default branch for clone). Blood rejected `Repository.clone` with `not_built_yet: ownership`, hence `clone_from`.
+
+- `RevisionSpecifier.number(2, "main")` produces `main@2`, `latest("main")` produces `main@LATEST`, and omitting the branch gives `@2` or `@LATEST`. `id(revision.id)` uses the full hash. Use `RevisionSpecifier { raw: text }` for other Lore syntax such as `branch@hash`. Lore parses it.
+- Swift streams finish with a result event. Blood calls block and return that result directly. The infallible callback receives `Update<T>` values in order, either `.Progress(T)` or `.Log(LogEntry)`. `PushProgress` counts fragments and bytes, `CloneProgress` counts files and bytes, and `SyncProgress` counts updates, deletions and bytes written. Counts stay unsigned. Clone includes the final count from CLONE_END. A quick operation can finish between periodic reports. `Repository.Config.event_interval_ms` sets the cadence, with zero selecting Lore’s default.
+- Push filters link and layer results using the flags and cached repository ID while forwarding all fragment progress. Sync prefers the last resulting revision and falls back to the target when already up to date.
+- `configure_logging(LORE_LOG_LEVEL_DEBUG)` sets process-wide severity. Use `LORE_LOG_LEVEL_NONE` to disable. The hook is per call, avoiding Swift’s global handler and lock. `Pump.each_including_logs` shares the drain loop with `Pump.each`. Raw callers can use `event.log_entry()` for level, category, timestamp, location and message. Plain calls and Slice 1 helpers still discard logs. All decoding and host work runs on the reader thread after `receive` copies the payload. A slow callback can fill the pipe and stall Lore.
+- Clone defaults to online with a local store. Create and open keep their offline defaults. Use `offline: false` and the full repository URL as the create name for an online source. Sync honors offline mode. In direct probes Lore 0.16.0+3224 returned `111 No remote configured` for push without a remote and `28 Disconnected from server` for clone with the offline flag and a closed loopback port. The binding rejects explicit offline push and clone with `InvalidArguments` before starting either call.
+
+### Verification
+
+`sh test-native.sh` exercised real offline sync by number, ID (no-op) and latest, with progress and copied debug logs, plus push without a remote and the offline guards. VM tests exercise interleaved push results, both clone count layouts, large counters, sync flags, logging and specifier formatting.
+
+`python3 test-server.py` requires the local server archive named in the README. The SHA-256 from lore-swift’s release script is `d1b34e49ed2e888c38aae05e5e8bb8139525ecf2682195aed9a57041a66bf0ce`. The test binds QUIC, gRPC and HTTP to 127.0.0.1, checks readiness and runs a separate Blood process with isolated HOME and stores. It checks push and repeated push, clone at main@1, a second commit and push, sync to main@LATEST and no-op sync. Assertions cover IDs, numbers, file bytes, clone completion and clean status. The server run is pending because the pinned server archive was unavailable locally.
+
+### Recommended Slice 3
+
+Extend the existing revision and history API with revision lookup, parent traversal, ranges, pagination and file diffs. Reuse specifiers for branch listing, creation, switching and merge targets. Exercise divergent histories, fast-forward, conflicts, resolution and abort against both offline repositories and the loopback server.

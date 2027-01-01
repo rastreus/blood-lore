@@ -48,6 +48,12 @@ priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
     match tag {
         LORE_EVENT_COMPLETE => [16]
         LORE_EVENT_LOG => [16, 32]
+        LORE_EVENT_BRANCH_PUSH => [0, 48]
+        LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END => [104]
+        LORE_EVENT_REPOSITORY_CLONE_BEGIN => [16, 64]
+        LORE_EVENT_REPOSITORY_CLONE_END => [0]
+        LORE_EVENT_REVISION_SYNC_TARGET => [0, 48]
+        LORE_EVENT_REVISION_SYNC_FILE => [0]
         LORE_EVENT_FILE_STAGE_FILE => [0, 16]
         LORE_EVENT_FILE_UNSTAGE_FILE => [0]
         LORE_EVENT_PATH_IGNORE => [0]
@@ -167,6 +173,13 @@ pub fn Pump.callback(p: Pump) -> Callback needs { Sys } {
 /// than `COMPLETE`, `END`, and `LOG`. Always drains the pipe to `END` and closes both descriptors.
 /// If `COMPLETE` carried an error, fails with `lore.Error` after `END`.
 pub fn Pump.each(move p: Pump, on_event: Event -> ()) needs { Sys } fails { Error } {
+    Pump.each_including_logs(move p) { ev =>
+        if ev.tag != LORE_EVENT_LOG { on_event(ev) }
+    }?
+}
+
+/// As each, forwarding owned log data on the calling thread, even before a failure.
+pub fn Pump.each_including_logs(move p: Pump, on_event: Event -> ()) needs { Sys } fails { Error } {
     let Pump { ends } = move p
     defer {
         let _ = Sys.close(ends.read)
@@ -190,8 +203,6 @@ pub fn Pump.each(move p: Pump, on_event: Event -> ()) needs { Sys } fails { Erro
                 let message = if event.texts.len() > 0 { event.texts[0].clone() } else { "" }
                 failure = .Some(Error.with_trace(code, message, event.traces.clone()))
             }
-        } else if event.tag == LORE_EVENT_LOG {
-            // Ignored until logging hooks are wired in a later slice.
         } else {
             on_event(event)
         }

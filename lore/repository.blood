@@ -10,6 +10,8 @@ pub struct Repository.Config {
     pub offline: bool = true
     /// Optional cap on parallel storage connections (`0` uses Lore's default when `.None`).
     pub max_connections: Option<u32> = .None
+    /// Progress cadence in milliseconds. Zero selects Lore’s default.
+    pub event_interval_ms: u64 = 0
 }
 
 /// Options for `Repository.create`.
@@ -36,22 +38,26 @@ pub struct Repository {
     pub config: Repository.Config
 }
 
-/// Creates a new Lore repository at `path`.
-pub fn Repository.create(path: str, options: Repository.CreateOptions = Repository.CreateOptions {}) -> Repository needs { Capi, Sys } fails { Error } {
-    let abs = absolute_path(path)?
-    let store_mode: u32 = match options.store {
+priv fn store_settings(store: StoreLocation) -> (u32, Option<str>) needs { Sys } fails { Error } {
+    let store_mode: u32 = match store {
         .Automatic => LORE_SHARED_STORE_MODE_INHERIT
         .Local => LORE_SHARED_STORE_MODE_DISABLED
         .Shared(_) => LORE_SHARED_STORE_MODE_ENABLED
     }
-    let store_path: Option<str> = match options.store {
+    let store_path: Option<str> = match store {
         .Shared(p) => match p {
             .Some(dir) => .Some(absolute_path(dir)?)
             .None => .None
         }
         _ => .None
     }
+    (store_mode, store_path)
+}
 
+/// Creates a new Lore repository at `path`.
+pub fn Repository.create(path: str, options: Repository.CreateOptions = Repository.CreateOptions {}) -> Repository needs { Capi, Sys } fails { Error } {
+    let abs = absolute_path(path)?
+    let (store_mode, store_path) = store_settings(options.store)?
     let events = provide { std.mem.Arena } {
         let g = build_globals(abs, options.config)?
         let args = CreateArgs {

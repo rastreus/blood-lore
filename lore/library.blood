@@ -31,3 +31,31 @@ pub fn shutdown() needs { Capi } fails { Error } {
         fail Error.from_code(status, "lore_shutdown failed")
     }
 }
+
+/// Process-wide minimum severity, e.g. LORE_LOG_LEVEL_INFO or LORE_LOG_LEVEL_NONE.
+pub fn configure_logging(level: u32) needs { Capi } fails { Error } {
+    let config = LogConfig { level, ..LogConfig {} }
+    let status = Capi.log_configure(config)
+    if status != 0 { fail Error.from_code(status, "lore_log_configure failed") }
+}
+
+@derive(Eq)
+pub struct LogEntry {
+    pub level: u32
+    pub category: u32
+    pub timestamp: u64
+    pub location: str
+    pub message: str
+}
+
+/// Decode a copied LOG from Pump.each_including_logs.
+pub fn Event.log_entry(ev: Event) -> Option<LogEntry> {
+    if ev.tag != LORE_EVENT_LOG || ev.data.len() < 48 { return .None }
+    .Some(LogEntry {
+        level: std.bytes.load_u32_le(ev.data, 0)
+        category: std.bytes.load_u32_le(ev.data, 4)
+        timestamp: std.bytes.load_u64_le(ev.data, 8)
+        location: event_text(ev, 0)
+        message: event_text(ev, 1)
+    })
+}
