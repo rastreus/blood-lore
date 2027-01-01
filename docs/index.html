@@ -46,8 +46,9 @@
       <div>
         <p class="lead">not a port. no C shims. it never runs the <code>lore</code> command.</p>
         <p>create, commit, branch, merge, diff, push, clone, sync, revision trees, direct content store access,
-          file locks, notifications and logins are typed Blood calls.
+          file locks, notifications, logins, links, layers, shared stores, service controls and maintenance are typed Blood calls.
           repositories start offline, so you don’t need a server.</p>
+        <p>phase 1 is complete. <a href="https://github.com/rastreus/blood-lore/blob/main/docs/PHASE1.md#phase-1-coverage">see coverage and test limits</a>, including what was tested without starting a background service. next up are in-memory commits and provenance helpers.</p>
         <table>
           <caption>Mattt’s trial of Lore against Git LFS, in
             <a href="https://x.com/mattt/status/2116159688052208052">his numbers</a>.</caption>
@@ -83,7 +84,7 @@
         name: <s>"lore"</s>
         source: .Git {
             url: <s>"https://github.com/rastreus/blood-lore.git"</s>
-            rev: <s>"a837615f2246abca7d43c20d7bc7c053103ee669"</s>
+            rev: <s>"798dfdda6d355f708667c3ab0199fe072babc820"</s>
             path: <s>"lore"</s>
         }
         allow_ffi: <b>true</b>

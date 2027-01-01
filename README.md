@@ -17,7 +17,7 @@ Lore is the open source version control system from Epic Games, built for projec
 | Lore, repackaged for Blood | 0.16.0 | `lore/package.blood`, by SHA-256 |
 | Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
 
-Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata, tagged file dependencies, revision trees, direct content store access, file locks, notifications and logins.
+Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata, tagged file dependencies, revision trees, direct content store access, file locks, notifications, logins, links, layers, shared stores, service controls and maintenance.
 
 For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
 
@@ -28,7 +28,7 @@ You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools a
 Add the package, pinned to this commit or a later one:
 
 ```sh
-blood pkg add github:rastreus/blood-lore@a837615f2246abca7d43c20d7bc7c053103ee669 --path lore --allow-ffi --allow-callback blood_lore_event
+blood pkg add github:rastreus/blood-lore@798dfdda6d355f708667c3ab0199fe072babc820 --path lore --allow-ffi --allow-callback blood_lore_event
 ```
 
 `--allow-ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. Add `caps: [.Fs, .Stdio]` to `package.blood` for this `main.blood`:
@@ -171,6 +171,14 @@ The [worked render example](skill/SKILL.md#provenance-commits-for-generated-asse
 
 Use `file_dependencies` with `reverse: true` to find the assets affected by a changed input. Direct edges carry tags. Branch and repository labels live on the server, so offline edits to those labels fail with `NoRemote` (111). See [Slice 4](docs/PHASE1.md#slice-4-metadata-and-dependencies) for the full API and verified behavior.
 
+### Share assets and inspect storage
+
+Use `repo.add_link(url, "vendor/materials")` to pin a repository in a game. Commit and push the mount to include it in clones. Use `repo.add_layer("materials", "overlay")` for a checkout-local overlay. A commit of only overlay files advances the source repository.
+
+The [shared-store example](skill/SKILL.md#links-layers-and-shared-stores-slice-7) reads one repository’s bytes from another. Keep the original partition, hash and context. `store_entries` distinguishes exact addresses from hash matches.
+
+Use `state_dump` to inspect a tree and `verify_state` to check local state. Garbage collection can leave unreferenced bytes intact. Service controls require a separate executable for startup. Tests cover stopped status, stop and failed starts only. See the [verified findings](docs/PHASE1.md#slice-7-links-layers-shared-stores-service-and-maintenance).
+
 ## Made for media
 
 Blood programs already make pictures, music and games. Lore stores big files in chunks and reuses the ones it has, so keeping every version is practical.
@@ -213,16 +221,9 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
 
 ## Plan
 
-1. **Core bindings**, in the order lore-swift covers the API:
-   1. **Done:** errors, create, stage, commit and status
-   2. **Done:** push, clone and sync, with progress and logs
-   3. **Done:** revisions, history, diffs, branches and merges
-   4. **Done:** metadata and dependencies
-   5. **Done:** revision trees and direct content store access
-   6. **Done:** locks, notifications and authentication
-   7. **Next:** links, layers, shared stores, the background service and maintenance
-2. **Provenance and in-memory commits.** Record how a file was made, and commit bytes that never touch a working tree.
-3. **Integration demos** with bloodshot and blood-sound.
+**Phase 1 is complete.** All 356 C functions have generated declarations. The typed bindings use 139 of 172 operation families, some with a subset of options. See the [coverage inventory](docs/PHASE1.md#phase-1-coverage) for the remaining 33 and the limits of testing.
+
+**Phase 2** will build in-memory commits and provenance helpers on top of the tree and storage APIs, with demos for bloodshot and blood-sound.
 
 ## Thanks
 

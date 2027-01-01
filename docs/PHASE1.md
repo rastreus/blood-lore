@@ -16,7 +16,7 @@ The generator reads `lore/vendor/include/lore.h` directly with clang targeting a
 
 - `lore/capi.blood` declares all 356 functions, including 172 synchronous and 172 asynchronous operations plus 12 utilities. Drop the `lore_` prefix to get the service method, for example `Capi.repository_create_async`. The package passes configuration structs by pointer and the callback by value. Typedefs resolve to their underlying types. Pointer fields hold 64-bit addresses. The 424 constants include 423 values from 25 enums (262 event tags) and the interface version.
 - `lore/capi_tests.blood` checks every named struct's size, alignment and field offsets for 524 structs. The original two spike tests remain in `lore/spike_layout_tests.blood` with their independent expected values. Run `blood test lore --engine vm`.
-- Argument defaults zero every byte, including explicit padding. Keep borrowed byte buffers alive until COMPLETE. Only events listed in `texts_at` have string copying in `receive`. Extend that code before using new pointer-bearing events. A copied address expires when the callback returns.
+- Argument defaults zero every byte, including explicit padding. Keep borrowed byte buffers alive until COMPLETE. String copying in `receive` uses `texts_at` and a separate nested-array path for shared stores and service status. Extend that code before using new pointer-bearing events. A copied address expires when the callback returns.
 
 ### Four marked skips
 
@@ -380,8 +380,72 @@ The tests log in to a real `loreserver`, which checks tokens from [a stand-in Op
 
 `sh test-native.sh` covers the token store and the offline failures. `python3 test-server.py` runs the open server and the token-checking server at the same time. Both set `LORE_AUTH_STORE=fallback`, so the token store's key stays out of the login keychain.
 
-### Handoff
+## Slice 7 links, layers, shared stores, service and maintenance
 
-Remaining roadmap order:
-1. **Slice 7**: links, layers, shared-store management, background service, and maintenance.
-2. **Phase 2**: higher-level in-memory commits and provenance helpers, with `bloodshot` and `blood-sound` integration demos.
+Verified on macOS arm64 with Blood 0.0.30 and Lore 0.16.0+3224. The manual port follows lore-swift’s Repository+Links, Repository+Layers, Repository+Commit, SharedStore, BackgroundService and Repository+Maintenance. The local blood-anything tool has no Swift frontend. The C header governs layouts and the native tests establish behavior. All calls use `Capi` and `Sys` and propagate `lore.Error`.
+
+### Mounts and commits
+
+[Mount tests](../tests/integration/mounts.blood) use a source repository called materials and a game that consumes it. Both additions fail with 111 (`NoRemote`) on an offline repository without a server. Empty listings work offline.
+
+| Repository calls | Verified behavior |
+| --- | --- |
+| `add_link(source, path, source_path, pin, create_branches)`, `links()`, `link_info(path)` | A URL mounts the root by default. The returned ID is the pin. Info separates the pin, remote tip, staged change and count of staged files inside the mount. The new mount reports `.Added`. After commit and push, a second checkout gets the same link and bytes. |
+| `update_link(path, pin)`, `remove_link(path)` | An up-to-date link returns `.None`. After a source push, updating returns the new ID and stages `.Modified`. Committing removal clears the listing. |
+| `staged_links()`, `commit(message, link_messages)` | Editing a mounted asset reports one staged file under its mount. The optional string map keys messages by **mount path**. The source and parent received different messages and the parent pinned the new source revision. |
+| `add_layer(source, path, source_path, metadata_key)`, `layers()`, `remove_layer(path, options)` | A name worked. A URL failed with 79 (`NotFound`), a duplicate with 56 (`AlreadyLinked`). Layer files appeared on disk, left parent status clean and were absent from a clone. `LayerRemoval` defaults both purge and discard to false. |
+
+A source **directory** works with a repository name, an explicit older revision ID and branching disabled. Only its subtree appears under the mount. A file as `source_path` failed with 3 (`InvalidArguments`), “source path asset is not a directory in linked repository materials” followed by its ID. The header has no independent single-file link call. Its six `lore_link_*` and three `lore_layer_*` operations take repository globals. There is no layer constructor for combining arbitrary open `Tree` or `ContentStore` handles.
+
+A layer-only commit reports the source revision. Blood returns the unchanged parent revision in this case. After the parent pushed, syncing the source retrieved the edited bytes. Keep mount paths when indexing links, since one repository ID need not identify a unique mount. The optional metadata filter and destructive layer removal flags are passed through to Lore. Their effects were not tested.
+
+### Shared storage and addresses
+
+Use `lore.create_shared_store(remote, directory, make_default, config)` once, then pass **the original directory** as `.Shared(.Some(directory))` to create or clone. The remote is optional for offline use. `lore.shared_stores(true)` includes registered instance IDs and paths. `lore.shared_configuration()` lists defaults and existence flags. `lore.set_shared_store_automatic(enabled)` persists a user preference. Explicit local storage remains the binding default.
+
+- CREATE and INFO report the final `shared_store` directory. LIST reports its parent. Blood appends the last component for LIST. The server store has an extra directory named for the server. `receive` copies every nested string, ID and existence byte before returning. Registry values own no store handle.
+- [Offline tests](../tests/integration/maintenance.blood) create two different repository IDs in one store. B’s linear `open_store()` handle read A’s bytes using the address from A’s `put` and A’s partition. Close the handle on success and error. No separate shared-store open function exists.
+- `repo.store_entries(address, StoreQuery)` distinguishes `.Address`, `.HashInRepository`, `.HashInOtherRepository` and `.NotFound`. Changing just the context yielded a same-repository hash match. Querying from B yielded an other-repository hash match. Deleting with the wrong context failed with 80 (`AddressNotFound`), leaving the exact entry intact. Deleting with the original hash and context succeeded. Preserve the partition and full address when caching generated frames and stems.
+- On loopback a pushed asset returned local and server entries. Setting `check_server: false` returned only the local one. Both checkouts saw two `instances()` with IDs matching the shared registry. Moving one checkout’s `.lore` aside made `prune_stale_instances()` return that checkout with `.NoCheckout`. Its file survived and the next prune was empty. `update_instance_path()` also ran on a live offline checkout.
+
+### Verification and reclamation
+
+`configuration_value(key)` reads a setting. `state_dump(revision, path, max_depth)` reports the repository, revision, tree hash, size and nodes. `verify_state(path, heal)` follows Swift and runs locally. Its Boolean means the END event contained a nonzero `healed_staged_state` hash. A false result says nothing about the availability of every payload. The wrapper does not return per-fragment diagnostics or attempt remote recovery.
+
+1. The test committed a five-byte asset and wrote four more bytes through `ContentStore.put` without ever referencing them in a tree. After closing the handle, the orphan had an exact local entry with payload. Verification and a path-specific heal reported no healed state.
+2. `flush()`, `collect_garbage()` and `release_stores()` succeeded. Reopening via the query showed the same orphan entry. Only explicit `obliterate_at` changed it to `.NotFound`. The committed bytes remained readable. This small fixture proves no immediate reclamation guarantee. It did not exercise storage pressure.
+3. In a separate disposable repository the test obliterated a committed file’s payload. Both verification modes returned false. Reading the revision still failed with 80 after each call.
+
+The public header exposes `lore_repository_gc` and `lore_repository_verify_state_args_t.heal`. It defines COMPACTION_BEGIN, PROGRESS and END event data, with no independent compact or repair function. There is no basis for reporting bytes reclaimed from a successful GC status.
+
+### Background service
+
+The header exposes process controls and settings. It has no daemon entry point or owned process handle. `lore.start_service()` requests an independently configured executable. `lore.shutdown()` ends the library session. An application that manages the service must coordinate `stop_service(force)` separately with other clients.
+
+The native harness isolates HOME and the service socket and clears inherited overrides. It never supplies a runnable executable. `service_status()` reported stopped, with no executable or messages. Normal and forced stop succeeded. With `set_service_executable` pointing at a nonexistent file, start failed with 32 (`ServiceUnavailable`) and “No such file or directory”. Clearing it produced 32 and “no service executable set”. `set_service_automatic(true)` made even offline creation fail with 32. Turning it off restored creation.
+
+`preview_external_directory(path)` uses `service_set_external_directory` with dry run fixed on. It returned logs and created no destination. Actual relocation can stop and restart a service and move every virtual instance’s external files. That operation, adoption and abandonment stay raw. Live startup, running-service shutdown and real mounts remain unverified. The loopback `loreserver` is a different program.
+
+## Phase 1 coverage
+
+All seven planned slices are complete. The generated ABI declares **356 of 356 functions**, including both forms of 172 operations and 12 utilities. See [the four representation exceptions](#four-marked-skips). Counting distinct `Capi.*_async` calls in the handwritten package gives **139 of 172 operation families**. This counts a family once even for partial options or event coverage. The wrappers use the async form through the linear pump. The synchronous duplicates stay raw. Seven utilities are used for version, user directory, shutdown, logging and the three cancellation calls. Event-type lookup, allocator replacement, thread limits and both compression settings stay raw because the pump reads tags directly and the package leaves process-wide tuning to the host.
+
+The remaining **33 families** have generated declarations only. Names below omit the common `lore_` prefix and async suffix.
+
+| Group | Raw only | Reason |
+| --- | --- | --- |
+| File tooling (10) | `file_audit`, `file_diff`, `file_dirty`, `file_dirty_copy`, `file_dirty_move`, `file_info`, `file_reset`, `file_reset_to_last_merged`, `file_unmergeable_set`, `file_unmergeable_show` | Separate audit, working-copy and policy operations beyond the tested status, revision diff and file APIs. |
+| Administration (7) | `repository_delete`, `repository_info`, `repository_list`, `repository_rename`, `repository_instance_clone`, `repository_instance_delete`, `repository_instance_move` | Server administration and checkout relocation have distinct lifecycle and permission requirements. Registration maintenance and ordinary clone do not cover them. |
+| Revision operations (3) | `revision_amend`, `revision_bisect`, `revision_restore` | History rewriting, diagnosis and restore have separate semantics from commit, revert and verification. |
+| Direct graph (9) | `revision_graph_branch_{archive,create,list,metadata_get,metadata_set,push,resolve,sync}`, `revision_graph_revision_resolve` | Lower-level graph access bypasses the checkout APIs tested here. |
+| Scope administration (4) | `scope_archive`, `scope_create`, `scope_info`, `scope_rename` | Outside the repository and asset workflows in this phase. |
+
+### Downstream verification
+
+A scratch consumer locked `798dfdda6d355f708667c3ab0199fe072babc820` from a local bare Git URL with a fresh package cache. All 18 Blood blocks in the skill and six in the README were included in the builds. The shared-store example ran offline and the link example pushed to the token-checking server. The quickstart and the package and main from Pages also built and ran. The GitHub URL will need the local commits published before other machines can fetch that pin.
+
+### Phase 2 handoff
+
+Build a helper over `ContentStore.put` and `Tree` for a batch of named byte buffers, with explicit base revision, branch and partition. Return the committed revision and original stored addresses, keep buffers stationary and close both linear handles on every exit. Test empty, repeated and multi-megabyte inputs, failed writes and advancing the checkout before push. Keep staging and direct tree writes distinct.
+
+Define a versioned provenance record for source revision, input addresses, tool version, settings, seed and output hash. Round-trip it through typed metadata and tagged dependencies where supported. Verify how direct tree writes represent dependencies before promising parity with staging. Demonstrate a bloodshot frame and a blood-sound stem, then read each back by revision in a fresh consumer and compare bytes and provenance. Keep the helpers usable from BloodKit without a UI dependency.

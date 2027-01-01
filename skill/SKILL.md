@@ -1,6 +1,6 @@
 ---
 name: blood-lore
-description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, walk revision trees or read/write content directly via ContentStore without a checkout, lock files, watch a repository for pushes and locks, log in to a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, walk revision trees or read/write content directly via ContentStore without a checkout, lock files, watch a repository for pushes and locks, log in to a Lore server, mount repositories, share stores, inspect service status, verify local state, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
 ---
 
 # Using `blood-lore`
@@ -17,7 +17,7 @@ Not affiliated with or endorsed by Epic Games.
 
 ## Add the dependency
 
-`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later. For revision trees and direct content store access use `e914f4f4f4aff922ba81db421bc18d3cf2d99d5a` or later. For locks, notifications, and logins use `a837615f2246abca7d43c20d7bc7c053103ee669` or later.
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later. For revision trees and direct content store access use `e914f4f4f4aff922ba81db421bc18d3cf2d99d5a` or later. For locks, notifications, and logins use `a837615f2246abca7d43c20d7bc7c053103ee669` or later. For Slice 7 use `798dfdda6d355f708667c3ab0199fe072babc820` or later.
 
 ```sh
 blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
@@ -402,14 +402,55 @@ fn sign_in(url: str) -> lore.User needs { std.sys.Stdio, lore.Capi, lore.Sys } f
 
 **Online calls have no time limit.** If the server goes away while a process is connected, the next online call, `status` included, waits until the server is back. Use an `offline: true` handle for work that shouldn't wait.
 
-### Roadmap (not yet in the high-level Blood API)
+### Links, layers and shared stores (Slice 7)
 
-Do not document or call these as high-level `lore.*` functions yet:
+For a game that must ship with a specific materials library, use a **link**. Here `game` is a clean online checkout with an initial commit and `library_url` names a pushed repository on the same server. The default source path is its root. You can also pin a directory within the source. A single file fails with `InvalidArguments`.
 
-| Phase / Slice | Scope |
-| --- | --- |
-| Phase 1 Slice 7 | Links, layers, shared-store management, background service, maintenance |
-| Phase 2 | Higher-level provenance helpers, in-memory commits, and `bloodshot`/`blood-sound` demos |
+```blood
+let pin = game.add_link(library_url, "vendor/materials")?
+let info = game.link_info("vendor/materials")?
+assert info.link.revision == .Some(pin)
+let _ = game.commit("Pin materials")?
+let _ = game.push()?
+```
+
+Check `links()` for pins and `staged_links()` for edited files inside mounts. Commit after `update_link(path)` returns a new ID or after `remove_link(path)`. The optional second argument to `commit` maps mount paths to source commit messages.
+
+For a local overlay, use `game.add_layer("materials", "overlay")?` with the source name. A full URL failed with `NotFound`. The overlay stays out of clones. Staging and committing only its files advances the source while the parent keeps its revision. Inspect `layers()` and remove with `remove_layer("overlay")`. Leave purge and discard off unless you intend to lose files.
+
+For shared offline storage, start with a fresh scratch `root` and create the store once. Pass the same parent directory to each repository. Preserve the original partition and the entire address when handing a generated asset to another process.
+
+```blood
+let pool = "$root/cache"
+let shared = lore.create_shared_store(.None, .Some(pool.clone()))?
+let location = lore.StoreLocation.Shared(.Some(pool))
+std.sys.Fs.make_dir_all("$root/frames")?
+std.sys.Fs.make_dir_all("$root/stems")?
+let frames = lore.Repository.create("$root/frames", .{ name: "frames", store: location.clone() })?
+let stems = lore.Repository.create("$root/stems", .{ name: "stems", store: location.clone() })?
+let writer = frames.open_store()?
+let put = writer.put([0, 255, 8], frames.id) catch { e => {
+    lore.ContentStore.close_quiet(move writer)
+    fail e
+} }
+lore.ContentStore.close(move writer)?
+let reader = stems.open_store()?
+let bytes = reader.get(put.address, frames.id) catch { e => {
+    lore.ContentStore.close_quiet(move reader)
+    fail e
+} }
+lore.ContentStore.close(move reader)?
+assert bytes == [0, 255, 8]
+assert frames.store_entries(put.address)?[0].found == .Address
+assert !frames.verify_state()?
+std.sys.Stdio.eprintln("Shared store at ${shared.path}")
+```
+
+- Inspect `lore.shared_stores(true)`, `lore.shared_configuration()` and `repo.instances()`. A hash-only match in `store_entries` does not establish an exact context match. Keep the address from `put`.
+- `state_dump()` describes the tree. `verify_state()` returns whether Lore healed staged state. Missing bytes can remain missing even with `verify_state(.None, true)`. Close handles before `flush()`, `collect_garbage()` and `release_stores()`. GC can leave unreferenced content intact.
+- Query `lore.service_status()` before coordinating service ownership. `start_service()` requires a separately configured executable. Only refusal and stopping an absent service were tested. Never start one from a test. Automatic service and shared-store settings persist beyond the call.
+
+Phase 1 is complete. See [coverage and limitations](../docs/PHASE1.md#phase-1-coverage). Phase 2 will add higher-level in-memory commits and provenance helpers with bloodshot and blood-sound demos.
 
 ## Performance guidance
 
