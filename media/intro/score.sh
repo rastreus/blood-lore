@@ -1,6 +1,6 @@
 #!/bin/sh
 # Renders the film's sound, build/intro/score.wav, with blood-sound. See BUILD.md. BLOOD_SOUND names a checkout of it. Without one,
-# the pinned commit is fetched into build/intro/vendor. Nothing here plays a sound.
+# the pinned commit is fetched into build/intro/vendor. score.blood is copied in as an example. Nothing here plays a sound.
 set -eu
 pin=1b735fed945adcb38fd58509201a0b61d150104e
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -17,7 +17,15 @@ fi
 [ "$(git -C "$sound" rev-parse HEAD)" = "$pin" ] || echo "score.sh: blood-sound is not at $pin, so the sound may differ" >&2
 
 python3 "$here/score.py" > "$work/cues.json"
-"$sound/scripts/sounds" render-cues "$work/cues.json" "$work/score.long.wav" --stems "$work/stems" --sync-out "$work/score.json"
+# Compiling takes two minutes, so it is done only when the source is not the one the program was built from.
+program="$sound/target/bloodlore_score"
+if [ ! -x "$program" ] || ! cmp -s "$here/score.blood" "$program.from"; then
+  cp "$here/score.blood" "$sound/examples/scores/bloodlore_score.blood"
+  "$sound/scripts/sounds" build bloodlore_score
+  cp "$here/score.blood" "$program.from"
+fi
+mkdir -p "$work/stems"
+"$program" "$work/cues.json" "$work/score.long.wav" "$work/stems"
 # The sound runs past the end of the film, and what runs past is laid over the start: the last sample leads into the first.
 set -- $(python3 "$here/score.py" --wrap)
 ffmpeg -v error -y -i "$work/score.long.wav" -filter_complex \

@@ -1,0 +1,132 @@
+/// The film's sound, rendered by blood-sound: the cue sheet score.py writes, and a drop of water wherever the sheet marks a landing.
+/// The drop is made here because blood-sound's own, `single_drip`, rises in pitch and cannot be told to fall.
+/// score.sh copies this file into blood-sound as an example. Its arguments are the cue sheet, the WAV and the directory for stems.
+namespace sounds_examples.bloodlore_score
+
+/// The plip: one sine that slides from A6 down to D6, the note the whole film is pitched on. Nothing in it is lower than D6.
+priv const PLIP_FROM: f64 = 1760.0
+priv const PLIP_TO: f64 = 1174.66
+/// Time constants, in seconds: most of the slide is over in 32 ms, and the note in about 120.
+priv const PLIP_SLIDE: f64 = 0.016
+priv const PLIP_RING: f64 = 0.038
+priv const PLIP_RISE: f64 = 0.0025
+/// The level of the plip before the master, in dB.
+priv const PLIP_DB: f32 = -17.0
+
+/// The ripple: the plip's reflections, each softer than the last and a little further from it, as rings are.
+priv const RINGS: u64 = 10
+priv const RING_FIRST: f64 = 0.085
+priv const RING_GAP: f64 = 0.082
+priv const RING_SPREAD: f64 = 1.05
+/// The first is this far below the plip, and each one after it this much further down.
+priv const RING_DB: f32 = -7.0
+priv const RING_STEP_DB: f32 = -2.4
+priv const RING_RING: f64 = 0.075
+priv const RING_RISE: f64 = 0.009
+/// Each slides down a half step or so, and its two ears are this far out of tune, which is the shimmer.
+priv const RING_SLIDE: f64 = 1.06
+priv const RING_DETUNE: f64 = 1.003
+/// D6, A6, E6, D7: no thirds, so still no tune.
+priv const RING_NOTES: [f64; 4] = [1174.66, 1760.0, 1318.51, 2349.32]
+
+/// The same hall as everything else, fainter.
+priv const HALL: f32 = 0.22
+/// Seconds kept of each drop, the hall included.
+priv const LENGTH: f64 = 2.0
+
+/// Adds one sine to one ear: from `from` Hz to `to` along an exponential, up in `rise` seconds and away with the constant `ring`.
+priv fn blip(mut buf: sounds.AudioBuffer, ear: u64, at_s: f64, from: f64, to: f64, slide: f64, rise: f64, ring: f64, gain: f32) {
+    let sr = buf.sample_rate.to_f64()
+    let first = (at_s * sr + 0.5).to_u64()
+    let n = ((rise + ring * 9.0) * sr).to_u64()
+    let phase: f64 = 0.0
+    for i in 0..n {
+        let k = (first + i) * 2 + ear
+        if k >= buf.samples.len() { break }
+        let t = i.to_f64() / sr
+        let up = if t < rise { 0.5 - 0.5 * std.f64.cos(3.141592653589793 * t / rise) } else { 1.0 }
+        // The last of it is taken to nothing, so that it does not end on a step.
+        let out = 1.0 - i.to_f64() / n.to_f64()
+        let level = up * std.f64.exp(0.0 - t / ring) * out
+        buf.samples[k] += (std.f64.sin(6.283185307179586 * phase) * level).to_f32() * gain
+        phase += (to + (from - to) * std.f64.exp(0.0 - t / slide)) / sr
+    }
+}
+
+/// A drop landing at 0 s: the plip in the middle, and the ripple going out to both sides of it.
+priv fn water(rate: u32) -> sounds.AudioBuffer fails { sounds.SoundError } {
+    let dry = sounds.AudioBuffer.silent(rate, (LENGTH * rate.to_f64()).to_u64())
+    for ear in 0u64..2 { blip(mut dry, ear, 0.0, PLIP_FROM, PLIP_TO, PLIP_SLIDE, PLIP_RISE, PLIP_RING, sounds.db_to_lin(PLIP_DB)) }
+    let at = RING_FIRST
+    let gap = RING_GAP
+    for i in 0u64..RINGS {
+        let note = RING_NOTES[i % 4]
+        let side = (if i % 2 == 0 { -1.0 } else { 1.0 }) * (0.15 + 0.06 * i.to_f32())
+        let (l, r) = sounds.equal_power_pan(side)
+        let gain = sounds.db_to_lin(PLIP_DB + RING_DB + RING_STEP_DB * i.to_f32())
+        blip(mut dry, 0, at, note * RING_SLIDE, note, 0.02, RING_RISE, RING_RING, gain * l)
+        blip(mut dry, 1, at, note * RING_SLIDE * RING_DETUNE, note * RING_DETUNE, 0.02, RING_RISE, RING_RING, gain * r)
+        at += gap
+        gap *= RING_SPREAD
+    }
+    let hall = sounds.parse_fx_chain("hall")?
+    let wet = sounds.apply_chain_mix(dry, mut hall, HALL, 0.0)
+    sounds.apply_tail_fade(mut wet, 300.0)
+    wet
+}
+
+/// Brings the mix to the sheet's loudness under its ceiling, as blood-sound's own cue renderer does.
+priv fn master(mix: sounds.AudioBuffer, lufs: f32, ceiling: f32) -> sounds.AudioBuffer {
+    let before = sounds.measure_lufs(mix.samples.view_of(), mix.sample_rate)
+    let limiter = sounds.TruePeakLimiter.new(sounds.TruePeakLimiterSpec {
+        enabled: true, drive_db: lufs - before.integrated_lufs, ceiling_dbtp: ceiling
+    })
+    let out = limiter.process_buffer(mix)
+    let peak = sounds.measure_lufs(out.samples.view_of(), out.sample_rate).true_peak_dbtp
+    if peak > ceiling {
+        let trim = sounds.db_to_lin(ceiling - 0.02 - peak)
+        for s in mut out.samples { s *= trim }
+    }
+    out
+}
+
+priv fn render(sheet_path: str, out_path: str, stems: str) needs { std.sys.Fs, std.sys.Stdio } fails { sounds.SoundError } {
+    let text = std.sys.Fs.read_text(sheet_path) catch { _ => fail sounds.sound_err("cannot read $sheet_path") }
+    let sheet = sounds.parse_cue_sheet(text)?
+    // The master waits for the drops.
+    sheet.normalize = false
+    let score = sounds.render_cue_sheet(sheet, true)?
+    let mix = score.mix
+    let drop = water(mix.sample_rate)?
+    let drops = sounds.AudioBuffer.silent(mix.sample_rate, mix.frames())
+    for m in score.sync.markers {
+        if m.name != "drop" { continue }
+        for i in 0..drop.samples.len() {
+            let k = m.sample * 2 + i
+            if k < drops.samples.len() { drops.samples[k] += drop.samples[i] }
+        }
+    }
+    for i in 0..mix.samples.len() { mix.samples[i] += drops.samples[i] }
+    for s in score.stems { sounds.io.write_wav(std.path.join(stems, "${s.name}.wav"), s.audio)? }
+    sounds.io.write_wav(std.path.join(stems, "drop.wav"), drops)?
+    sounds.io.write_wav(out_path, master(mix, sheet.target_lufs.to_f32(), sheet.ceiling_dbtp.to_f32()))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let args = std.os.args()
+        if args.len() != 3 {
+            std.sys.Stdio.eprintln("usage: bloodlore_score <cues.json> <out.wav> <stems>")
+            return 2u8
+        }
+        try {
+            render(args[0], args[1], args[2])?
+            0u8
+        } catch {
+            sounds.SoundError { detail } => {
+                std.sys.Stdio.eprintln("bloodlore_score: $detail")
+                1u8
+            }
+        }
+    }
+}

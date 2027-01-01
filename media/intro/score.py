@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The sound. Reads the cut from cut.py and writes the cue sheet blood-sound renders, on the standard output.
+"""The sound. Reads the cut from cut.py and writes the cue sheet score.blood renders, on the standard output.
 
     python3 score.py           the cue sheet, as JSON. Its loudness is asked for a little hot, as the limiter takes some back
     python3 score.py --wrap    the film's length and the length of the wrap, in seconds, for score.sh
 
-Every voice is one of blood-sound's own, synthesized: no recordings. Everything is pitched on D, and there is no tune.
+Every voice in it is one of blood-sound's own, synthesized: no recordings. Everything is pitched on D, and there is no tune.
 """
 import json, subprocess, sys
 from pathlib import Path
@@ -58,12 +58,8 @@ for name, midi in (('git-versions-code', EB3), ('lore-versions-assets', D3), ('f
     c = next(c for c in cut['cards'] if c['id'] == name)
     note('gran_frozen_choir', c['first'] / FPS, c['frames'] / FPS, midi, -13, 'bed', vel=0.35, bright=0.3, fade_in_s=1.2, fade_out_s=0.9)
 
-# The drop lands: a low boom, the sub falling away under it, and the drop itself, small.
-for first in cut['drips']:
-    f = first + LANDS
-    note('cinema_boom', f / FPS, 2.5, D1, -4, 'drop', vel=0.6)
-    sfx('sub_drop', f, -10, 'drop', vel=0.6)
-    sfx('single_drip', f, -16, 'drop', vel=0.5)
+# The drop lands: score.blood puts its water, a plip and the ripple after it, wherever the sheet says so.
+landings = [{'name': 'drop', 'at_s': round((first + LANDS) / FPS, 4)} for first in cut['drips']]
 
 # A card changes on a soft low drum. What cuts in after it ticks. The large cards are drawn in by a swell.
 for c in cut['cards']:
@@ -80,10 +76,9 @@ for c in cut['cards']:
 json.dump({
     'version': 1, 'title': 'blood-lore intro', 'fps': FPS, 'sample_rate': 48000, 'seed': 779,
     'duration_s': TOTAL + WRAP, 'target_lufs': -15.6, 'ceiling_dbtp': -2.0,
-    'cues': cues,
+    'cues': cues, 'markers': landings,
     'buses': [
         {'name': 'bed', 'fx_chain': 'hall', 'fx_mix': 0.3},
-        {'name': 'drop', 'fx_chain': 'hall', 'fx_mix': 0.3},
         {'name': 'cuts', 'fx_chain': 'hall', 'fx_mix': 0.25},
         {'name': 'ticks', 'fx_chain': 'hall', 'fx_mix': 0.2},
     ],

@@ -2,7 +2,7 @@
 namespace bloodshot.bloodlore
 
 priv const FPS: u64 = 30
-priv const FRAMES: u64 = 1848
+priv const FRAMES: u64 = 1824
 
 priv struct Shot {
     priv name: str
@@ -12,21 +12,21 @@ priv struct Shot {
 }
 priv const SHOTS: [Shot; 16] = [
     Shot { name: "drip-in", first: 0, last: 126, drip: true },
-    Shot { name: "what-is-lore", first: 150, last: 276, drip: false },
-    Shot { name: "massive-binary-assets", first: 294, last: 423, drip: false },
-    Shot { name: "textures", first: 447, last: 471, drip: false },
-    Shot { name: "meshes", first: 479, last: 503, drip: false },
-    Shot { name: "levels", first: 511, last: 535, drip: false },
-    Shot { name: "audio", first: 543, last: 567, drip: false },
-    Shot { name: "git-versions-code", first: 591, last: 720, drip: false },
-    Shot { name: "telemetry", first: 738, last: 924, drip: false },
-    Shot { name: "lore-versions-assets", first: 942, last: 1074, drip: false },
-    Shot { name: "provenance", first: 1098, last: 1122, drip: false },
-    Shot { name: "why-blood-lore", first: 1146, last: 1278, drip: false },
-    Shot { name: "from-inside-the-program", first: 1296, last: 1431, drip: false },
-    Shot { name: "git-and-lore", first: 1449, last: 1584, drip: false },
-    Shot { name: "end-card", first: 1608, last: 1698, drip: false },
-    Shot { name: "drip-out", first: 1722, last: 1848, drip: true },
+    Shot { name: "what-is-lore", first: 126, last: 252, drip: false },
+    Shot { name: "massive-binary-assets", first: 270, last: 399, drip: false },
+    Shot { name: "textures", first: 423, last: 447, drip: false },
+    Shot { name: "meshes", first: 455, last: 479, drip: false },
+    Shot { name: "levels", first: 487, last: 511, drip: false },
+    Shot { name: "audio", first: 519, last: 543, drip: false },
+    Shot { name: "git-versions-code", first: 567, last: 696, drip: false },
+    Shot { name: "telemetry", first: 714, last: 900, drip: false },
+    Shot { name: "lore-versions-assets", first: 918, last: 1050, drip: false },
+    Shot { name: "provenance", first: 1074, last: 1098, drip: false },
+    Shot { name: "why-blood-lore", first: 1122, last: 1254, drip: false },
+    Shot { name: "from-inside-the-program", first: 1272, last: 1407, drip: false },
+    Shot { name: "git-and-lore", first: 1425, last: 1560, drip: false },
+    Shot { name: "end-card", first: 1584, last: 1674, drip: false },
+    Shot { name: "drip-out", first: 1698, last: 1824, drip: true },
 ]
 
 priv struct Block {

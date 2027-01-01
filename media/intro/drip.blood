@@ -1,5 +1,6 @@
-/// The drip: make_anim.py's animation, constant for constant, drawn as vectors at the film's own size.
-/// A drop forms above the orbit mark, falls, and lands as the drop at its centre. Frame 125 is frame 0.
+/// The drip: make_anim.py's animation, drawn as vectors at the film's own size and played once through.
+/// A drop forms from nothing above the orbit mark, falls, and lands as the drop at its centre. By frame 99 the last ripple is gone,
+/// and the finished mark stands still to frame 125. The generator's loop, which sent that drop out as the next one formed, is not here.
 /// Geometry is docs/logo.svg's. The unit here is the logo's, with the middle of the mark at (0, 0).
 namespace bloodshot.bloodlore
 
@@ -99,7 +100,7 @@ priv fn keys(u: f32, at: [f32; 5], to: [f32; 5]) -> f32 {
 pub fn Logo.drip(l: Logo, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, p: Place, f: u64) {
     let t = f.to_f32()
     let red = blend(GROUND, RED, 1.0)
-    // The orbit waits at just over half light, lights on the landing, and goes back.
+    // The orbit waits at just over half light, and the landing lights it for good.
     let light: f32 = 0.55
     let swell: f32 = 1.0
     if f >= 63 && f < 73 {
@@ -107,13 +108,13 @@ pub fn Logo.drip(l: Logo, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.P
         light = lerp(0.55, 1.0, ease_out(u))
         swell = 1.0 + 0.03 * std.f32.sin(u * 3.14159265)
     } else if f >= 73 {
-        light = if f <= 103 { 1.0 } else { lerp(1.0, 0.55, (t - 103.0) / 22.0) }
+        light = 1.0
     }
     for i in 0u64..3 { stamp(mut stage, mut v, l.arms[i], p, 0.0, swell, swell, blend(GROUND, CREAM, light)) }
     if f <= 29 {
         let u = t / 29.0
-        let s = lerp(0.30, 0.52, ease_out(u))
-        stamp(mut stage, mut v, l.drop, p, -118.0 + 3.0 * u, s, s * (1.0 + 0.06 * std.f32.sin(u * 3.14159265)), red)
+        let s = 0.52 * ease_out(u)
+        if s > 0.0 { stamp(mut stage, mut v, l.drop, p, -118.0 + 3.0 * u, s, s * (1.0 + 0.06 * std.f32.sin(u * 3.14159265)), red) }
     } else if f <= 44 {
         let u = (t - 30.0) / 14.0
         stamp(mut stage, mut v, l.drop, p, -115.0 + 10.0 * u, 0.52 * lerp(1.0, 0.78, u), 0.52 * lerp(1.0, 1.45, u), red)
@@ -121,16 +122,17 @@ pub fn Logo.drip(l: Logo, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.P
         let u = (t - 45.0) / 17.0
         let s = lerp(0.52, 0.85, u)
         stamp(mut stage, mut v, l.drop, p, -105.0 + 103.0 * u * u, s * lerp(0.78, 0.95, u), s * lerp(1.45, 1.15, u), red)
-    } else if f <= 110 {
-        if f <= 92 {
-            let u = (t - 63.0) / 29.0
+    } else {
+        // Two ripples, 32 frames each, the second four behind the first.
+        if f < 95 {
+            let u = (t - 63.0) / 32.0
             ripple(mut stage, v, p, 8.0 + 122.0 * ease_out(u), 1.0 + 5.0 * (1.0 - u), RED, 0.75 * (1.0 - u), light)
-            if f >= 67 {
-                let w = (t - 67.0) / 29.0
-                ripple(mut stage, v, p, 8.0 + 122.0 * ease_out(w), 1.0 + 3.0 * (1.0 - w), CREAM, 0.35 * (1.0 - w), light)
-            }
         }
-        let u = ui.clamp01((t - 63.0) / 21.0)
+        if f >= 67 && f < 99 {
+            let w = (t - 67.0) / 32.0
+            ripple(mut stage, v, p, 8.0 + 122.0 * ease_out(w), 1.0 + 3.0 * (1.0 - w), CREAM, 0.35 * (1.0 - w), light)
+        }
+        let u = ui.clamp01((t - 63.0) / 24.0)
         let base = lerp(0.9, 1.0, u)
         let sx = keys(u, [0.0, 0.3, 0.55, 0.8, 1.0], [1.25, 0.92, 1.04, 0.99, 1.0])
         let sy = keys(u, [0.0, 0.3, 0.55, 0.8, 1.0], [0.62, 1.14, 0.95, 1.03, 1.0])
@@ -138,11 +140,5 @@ pub fn Logo.drip(l: Logo, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.P
         stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
         stamp(mut stage, mut v, l.drop, p, 0.0, base * sx, base * sy, red)
         stage.layer_end(v)
-    } else {
-        // The seam: the landed drop goes out while the next one forms.
-        let left = 1.0 - (t - 110.0) / 11.0
-        if left > 0.0 { stamp(mut stage, mut v, l.drop, p, 0.0, 1.0, 1.0, blend(GROUND, RED, left)) }
-        let s = 0.30 * ease_out((t - 110.0) / 15.0)
-        if s > 0.01 { stamp(mut stage, mut v, l.drop, p, -118.0, s, s, red) }
     }
 }

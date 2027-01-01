@@ -119,7 +119,8 @@ priv fn scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.Host, blo
         seq.seek(at(s.first))
         let _ = seq.beat(s.name)
         if s.first > 0 { cuts.push(at(s.first)) }
-        if s.last < FRAMES { cuts.push(at(s.last)) }
+        // Where the next shot follows without black, its own start is the cut.
+        if s.last < FRAMES && SHOTS[i + 1].first > s.last { cuts.push(at(s.last)) }
         if !s.drip { holds.push(bloodshot.Span.new(at(s.first), at(s.last))) }
         // Each thing that cuts in during a card is a cut of its own.
         for j in 0..BLOCKS.len {

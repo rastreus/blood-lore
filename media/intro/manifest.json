@@ -2,7 +2,7 @@
   "fps": 30,
   "drip": 126,
   "shots": [
-    {"drip": true, "id": "drip-in", "black": 24},
+    {"drip": true, "id": "drip-in", "black": 0},
 
     {"script": 1, "id": "what-is-lore", "frames": 126, "black": 18,
      "type": [
