@@ -43,6 +43,8 @@ pub struct PushOptions {
 pub struct PushResult {
     pub remote: str = ""
     pub branch: str = ""
+    /// The revision now on the server. After a fast-forward merge the server made it, so it isn't
+    /// the local commit: sync to get it.
     pub revision: Option<RevisionId> = .None
     pub revision_number: Option<u64> = .None
     pub revision_count: u64 = 0
@@ -85,6 +87,10 @@ pub struct SyncResult {
     pub revision_number: u64
     pub is_merge: bool
     pub has_conflicts: bool
+    /// Whether the server gave an authoritative answer. An online sync that can't reach the server
+    /// still succeeds, from the revisions already held locally, and only this tells it from being
+    /// up to date. Always `false` when offline.
+    pub server_answered: bool
 }
 
 @derive(Copy, Eq)
@@ -150,6 +156,8 @@ priv fn decode_sync(ev: Event, mut target: Option<SyncResult>, mut revision: Opt
                 revision_number: std.bytes.load_u64_le(d, 136)
                 is_merge: false
                 has_conflicts: false
+                // remote_authorized: remote_available only says that a remote is configured.
+                server_answered: d[147] != 0
             })
         }
         LORE_EVENT_REVISION_SYNC_REVISION => {
@@ -158,6 +166,8 @@ priv fn decode_sync(ev: Event, mut target: Option<SyncResult>, mut revision: Opt
                 revision_number: std.bytes.load_u64_le(d, 48)
                 is_merge: d[56] != 0
                 has_conflicts: d[57] != 0
+                // SYNC_TARGET comes first, and alone says so.
+                server_answered: target is .Some(t) && t.server_answered
             })
         }
         LORE_EVENT_REVISION_SYNC_PROGRESS => return .Some(SyncProgress {

@@ -108,7 +108,7 @@ The manual port follows lore-swift’s `Repository+Remote.swift`, `Repository+Cr
 | --- | --- | --- |
 | `repo.push(options)` | `repo.push_with(options) { update => … }` | `PushResult` with remote, branch, optional sent revision and number, count and already-pushed flag |
 | `Repository.clone_from(url, path, options)` | `Repository.clone_with(url, path, options) { update => … }` | `Repository` validated by offline open, including its cached ID |
-| `repo.sync(options)` | `repo.sync_with(options) { update => … }` | `SyncResult` with optional revision, number, merge and conflict flags |
+| `repo.sync(options)` | `repo.sync_with(options) { update => … }` | `SyncResult` with optional revision, number, merge and conflict flags, and whether the server answered |
 
 Plain calls accept omitted options. `PushOptions` selects a branch and optionally allows a fast-forward merge. `Repository.CloneOptions` selects a store, configuration and revision. `SyncOptions` selects a revision and optionally discards local changes. Defaults preserve local changes and use the latest revision on the current branch (default branch for clone). Blood rejected `Repository.clone` with `not_built_yet: ownership`, hence `clone_from`.
 
@@ -122,7 +122,25 @@ Plain calls accept omitted options. `PushOptions` selects a branch and optionall
 
 `sh test-native.sh` exercised real offline sync by number, ID (no-op) and latest, with progress and copied debug logs, plus push without a remote and the offline guards. VM tests exercise interleaved push results, both clone count layouts, large counters, sync flags, logging and specifier formatting.
 
-`python3 test-server.py` requires the local server archive named in the README. The SHA-256 from lore-swift’s release script is `d1b34e49ed2e888c38aae05e5e8bb8139525ecf2682195aed9a57041a66bf0ce`. The test binds QUIC, gRPC and HTTP to 127.0.0.1, checks readiness and runs a separate Blood process with isolated HOME and stores. It checks push and repeated push, clone at main@1, a second commit and push, sync to main@LATEST and no-op sync. Assertions cover IDs, numbers, file bytes, clone completion and clean status. The server run is pending because the pinned server archive was unavailable locally.
+`python3 test-server.py` requires the local server archive named in the README. The SHA-256 from lore-swift’s release script is `d1b34e49ed2e888c38aae05e5e8bb8139525ecf2682195aed9a57041a66bf0ce`. The test binds QUIC, gRPC and HTTP to 127.0.0.1, checks readiness and runs a separate Blood process with isolated HOME and stores.
+
+**Verified 2027-01-01** against Epic's `loreserver` 0.16.0 on macOS arm64 with Blood 0.0.30. One run proves:
+
+1. A repository created in Blood pushes main@1. The result carries the commit's ID, and a repeat push reports it as already pushed.
+2. A clone at main@1 has the same repository ID, revision ID and file bytes, with a complete final file count.
+3. After a second commit and push, the clone syncs to main@LATEST. The ID, number 2, file bytes and clean status all match, `server_answered` is true, and a repeat sync returns the same result.
+4. The runner stops the server and starts a new Blood process on the same repositories. Sync stays at main@2 with `server_answered` false, push and clone fail with 28 (`Disconnected`), and a commit made meanwhile is kept.
+
+### Verified Lore 0.16.0 behaviors (Slice 2)
+
+The test suites cover the first item. The rest come from a separate probe of the live server on the same date, and have no regression test yet.
+
+- **An online sync succeeds when the server is down.** Lore returns status 0 and resolves the target from local history. The first version of the binding dropped the flags that say so, which made this look like being up to date. `SyncResult.server_answered` now reports `remote_authorized` from `LORE_EVENT_REVISION_SYNC_TARGET`. The neighboring flags don't work for this: `remote_available` was 1 with the server down, and `local` was 1 on online syncs whose revisions were already held. `Status.remote_available` was false with the server down.
+- Pushing after someone else has pushed fails with `41 The branch's latest revision has moved on; sync to bring in its new revisions` (`BranchAdvanced`). Without conflicts, the sync that follows commits the merge itself: it returned the new revision with `is_merge` false, and the next push worked.
+- With `allow_fast_forward`, that push succeeds. The server makes a new revision, so `PushResult.revision` isn't the local commit, and the local repository stays on its own until the next sync.
+- A sync with conflicting edits to one file succeeds with `is_merge` and `has_conflicts` true and `revision_number` 0. Resolving it needs Slice 3.
+- Pushing before the first commit fails with `-1 reconciling branch history: failed to find a branch point` (`Internal`). Pushing an unknown branch fails with 87 (`BranchNotFound`).
+- Cloning a repository the server doesn't have fails with 79 (`NotFound`), not 89 (`RepositoryNotFound`). Cloning into a directory that already has one fails with 58 (`RepositoryAlreadyExists`).
 
 ### Recommended Slice 3
 

@@ -78,7 +78,7 @@ let synced = copy.sync(lore.SyncOptions {
 })?
 ```
 
-Use `Repository.Config { offline: false, event_interval_ms: 50 }` for an online source with a 50 ms interval. Zero lets Lore choose. Clone defaults to online and a local store. The plain calls are `push`, `Repository.clone_from` and `sync`. Their `push_with`, `Repository.clone_with` and `sync_with` counterparts deliver live updates and return the same result after the pipe drains. Keep callbacks short. See [the round trip](tests/integration/server.blood) and [Slice 2 notes](docs/PHASE1.md#slice-2-remote-operations).
+Use `Repository.Config { offline: false, event_interval_ms: 50 }` for an online source with a 50 ms interval. Zero lets Lore choose. Clone defaults to online and a local store. The plain calls are `push`, `Repository.clone_from` and `sync`. Their `push_with`, `Repository.clone_with` and `sync_with` counterparts deliver live updates and return the same result after the pipe drains. Keep callbacks short. An online `sync` still succeeds when the server can't be reached, using the revisions already held locally, so check `SyncResult.server_answered` before treating it as up to date. `push` and clone fail with `Disconnected` instead. See [the round trip](tests/integration/server.blood) and [Slice 2 notes](docs/PHASE1.md#slice-2-remote-operations).
 
 ## Build and run
 
@@ -104,7 +104,7 @@ sh test-native.sh                              # real-library integration suite
 
 ### Local server test
 
-Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its local path. With the library already cached, run `python3 test-server.py`. It verifies the archive, starts a temporary server on loopback, runs Blood against it and shuts it down. The runner never fetches the server.
+Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` or set `LORESERVER_ARCHIVE` to its local path. With the library already cached, run `python3 test-server.py`. It verifies the archive, starts a temporary server on loopback, runs Blood against it, stops it, and runs Blood again to check what each call does without it. The runner never fetches the server. Last verified 2027-01-01 on Blood 0.0.30: see [what it proves](docs/PHASE1.md#verification).
 
 ## Layout
 
@@ -123,7 +123,7 @@ Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` o
 0. **Spike.** Done: see [docs/SPIKE.md](docs/SPIKE.md).
 1. **Core bindings**, in the order lore-swift covers the API:
    1. errors, create, stage, commit, status — **Done**: see [docs/PHASE1.md](docs/PHASE1.md)
-   2. push, clone, sync with progress and logs (server verification pending)
+   2. push, clone, sync with progress and logs — **Done**: verified against a live `loreserver` 0.16.0 on 2027-01-01
    3. revisions, history, diffs, branches and merges
    4. metadata and dependencies
    5. revision trees and the content store

@@ -78,6 +78,25 @@ test "sync keeps merge flags separate from target and reports file work" {
     assert p.bytes_written == 7 && p.bytes_to_write == 8 && p.discovery_complete
 }
 
+test "sync tells a server's answer from a fallback to local history" {
+    // Flags as Lore 0.16.0 sent them: is_latest, local, remote_available, remote_authorized.
+    let answered: [u8; 4] = [1, 0, 1, 1]
+    let already_held: [u8; 4] = [1, 1, 1, 1]
+    let server_down: [u8; 4] = [1, 1, 1, 0]
+    let offline: [u8; 4] = [1, 1, 0, 0]
+    let cases = [(answered, true), (already_held, true), (server_down, false), (offline, false)]
+    for (flags, expected) in cases {
+        let target: Option<SyncResult> = .None
+        let revision: Option<SyncResult> = .None
+        let begin = blank_event(LORE_EVENT_REVISION_SYNC_TARGET)
+        for i in 0..4 { begin.data[144 + i] = flags[i] }
+        let _ = decode_sync(begin, mut target, mut revision)
+        assert target is .Some(t) && t.server_answered == expected
+        let _ = decode_sync(blank_event(LORE_EVENT_REVISION_SYNC_REVISION), mut target, mut revision)
+        assert revision is .Some(r) && r.server_answered == expected
+    }
+}
+
 test "log forwarding preserves numeric fields and both strings" {
     let ev = blank_event(LORE_EVENT_LOG, ["src:1", "message"])
     put_u32_le(mut ev.data, 0, LORE_LOG_LEVEL_WARN)

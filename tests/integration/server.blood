@@ -51,6 +51,7 @@ priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lo
     }?
     expect(synced.revision == .Some(second.id) && synced.revision_number == 2, "sync", "wrong revision")?
     expect(!synced.is_merge && !synced.has_conflicts, "sync", "unexpected merge")?
+    expect(synced.server_answered, "sync", "server answer not reported")?
     let after = copy.status()?
     let contents = std.sys.Fs.read("${copy.path}/note.txt")?
     expect(after.revision == .Some(second.id) && after.files.is_empty(), "sync", "unclean or wrong revision")?
@@ -58,4 +59,37 @@ priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lo
     let unchanged = copy.sync()?
     expect(unchanged == synced, "sync", "no-op lost target")?
     pass("sync main@2 ${second.id}, clean tree and file bytes match (${updates.len()} progress)")?
+}
+
+/// Runs after `round_trip` has passed and its server has stopped, on the repositories it left.
+priv fn server_stopped(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let config = lore.Repository.Config { identity: .Some(WHO), offline: false }
+    let source = lore.Repository.open("$base/source", config)?
+    let before = source.status()?
+    expect(!before.remote_available && before.revision_number == 2, "stopped status", "wrong remote or revision")?
+
+    // Lore reports success here, so the result has to say that no server was involved.
+    let synced = source.sync()?
+    expect(synced.revision == before.revision && synced.revision_number == 2, "stopped sync", "wrong revision")?
+    expect(!synced.server_answered, "stopped sync", "claimed a stopped server answered")?
+    pass("sync with the server stopped stays at main@2 and reports no server answer")?
+
+    std.sys.write_text("${source.path}/note.txt", "third revision\n")?
+    let _ = source.stage(["note.txt"])?
+    let third = source.commit("Third")?
+    let push_error: Option<lore.Error> = try {
+        let _ = source.push()?
+        .None
+    } catch { e => .Some(e) }
+    expect(push_error is .Some(e) && e.code == 28 && e.kind == .Disconnected, "stopped push", "expected Disconnected (28)")?
+    let clone_error: Option<lore.Error> = try {
+        let _ = lore.Repository.clone_from("$remote/blood-round-trip", "$base/stopped-copy")?
+        .None
+    } catch { e => .Some(e) }
+    expect(clone_error is .Some(e) && e.code == 28 && e.kind == .Disconnected, "stopped clone", "expected Disconnected (28)")?
+    let after = source.status()?
+    expect(after.revision == .Some(third.id) && after.files.is_empty(), "stopped push", "local commit lost")?
+    pass("push and clone with the server stopped fail with Disconnected (28), local commit kept")?
 }

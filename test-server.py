@@ -81,6 +81,15 @@ def wait_ready(server, port):
     sys.exit("loreserver failed its health check")
 
 
+def stop(server):
+    server.terminate()
+    try:
+        server.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait()
+
+
 def main():
     scratch = BUILD / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -104,17 +113,15 @@ def main():
                 print(f"loreserver 0.16.0 ready on {HOST}:{port}", flush=True)
                 env["HOME"] = str(run / "client")
                 subprocess.run([client, run, str(port)], cwd=run, env=env, timeout=120, check=True)
+                stop(server)
+                print("loreserver stopped", flush=True)
+                subprocess.run([client, run, str(port), "stopped"], cwd=run, env=env, timeout=120, check=True)
             except BaseException:
                 log.seek(0)
                 print(log.read()[-4000:], file=sys.stderr)
                 raise
             finally:
-                server.terminate()
-                try:
-                    server.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait()
+                stop(server)
 
 
 if __name__ == "__main__":

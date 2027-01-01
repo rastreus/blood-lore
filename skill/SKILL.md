@@ -204,6 +204,8 @@ lore.configure_logging(lore.LORE_LOG_LEVEL_NONE)?
 
 Plain variants: `repo.push(options)`, `lore.Repository.clone_from(url, path, options)`, `repo.sync(options)`. `clone_from` / `clone_with` default to online and `StoreLocation.Local`. `sync` honors `repo.config.offline` (useful for switching between local revisions by number, ID, or `latest`).
 
+**An online `sync` succeeds even when the server can't be reached.** It falls back to the revisions already held locally. Check `synced.server_answered` before treating the result as up to date (added after `00870536f8dea6da139379088fc4faf832efd436`, so pin a later commit). `push` and clone fail with `.Disconnected` (28) instead. `push` fails with `.BranchAdvanced` (41) when someone else pushed first: `sync`, then push again.
+
 `RevisionSpecifier` constructors:
 - `RevisionSpecifier.number(2, "main")` -> `main@2` (omit branch for `@2`)
 - `RevisionSpecifier.latest("main")` -> `main@LATEST`

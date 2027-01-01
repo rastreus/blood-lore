@@ -2,23 +2,27 @@
 ///
 /// Runs inside a single process so `lore.shutdown()` is called once at the end.
 ///
-///   integration SCRATCH_DIR
+///   integration SCRATCH_DIR [LOCAL_PORT [stopped]]
+///
+/// With a port it runs the server round trip instead, and with `stopped` the checks that follow it
+/// once the server is down. `test-server.py` runs both.
 namespace integration
 
 priv const WHO: str = "integration@blood-lore.invalid"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() != 1 && args.len() != 2 {
-        std.sys.Stdio.eprintln("usage: integration SCRATCH_DIR [LOCAL_PORT]")
+    if args.is_empty() || args.len() > 3 || (args.len() == 3 && args[2] != "stopped") {
+        std.sys.Stdio.eprintln("usage: integration SCRATCH_DIR [LOCAL_PORT [stopped]]")
         return 2
     }
     provide { lore.Live } {
         try {
-            if args.len() == 2 {
+            if args.len() >= 2 {
                 let port = std.num.parse_u64(args[1]) ?? 0
                 if port == 0 || port > 65535 { return fail_line("invalid local port") }
-                round_trip(args[0], "lore://127.0.0.1:$port")?
+                let remote = "lore://127.0.0.1:$port"
+                if args.len() == 3 { server_stopped(args[0], remote)? } else { round_trip(args[0], remote)? }
                 lore.shutdown()?
             } else {
                 run_all(args[0])?
@@ -315,6 +319,7 @@ priv fn run_all(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sy
     }?
     lore.configure_logging(lore.LORE_LOG_LEVEL_NONE)?
     expect(back.revision == .Some(one.id) && back.revision_number == 1, "sync", "wrong numbered revision")?
+    expect(!back.server_answered, "sync", "offline sync claimed a server answered")?
     expect(!updates.is_empty(), "sync", "missing file progress")?
     expect(!logs.is_empty() && !logs[0].message.is_empty(), "logging", "missing sync diagnostics")?
     let again = local.sync(lore.SyncOptions { revision: .Some(lore.RevisionSpecifier.id(one.id)) })?
