@@ -1,6 +1,6 @@
 ---
 name: blood-lore
-description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
 ---
 
 # Using `blood-lore`
@@ -17,7 +17,7 @@ Not affiliated with or endorsed by Epic Games.
 
 ## Add the dependency
 
-`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync):
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For the revision examples use a commit containing Slice 3a.
 
 ```sh
 blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
@@ -149,6 +149,37 @@ for entry in recent {
 
 `history` rejects `.Some(0)` with `InvalidArguments` (Lore treats `0` as unbounded; pass `.None` for full history). `Revision` also exposes `.committer()`, `.timestamp_ms()`, `.parents`, `.branch_id`, and `.metadata: Map<str, MetadataValue>`.
 
+### Compare asset revisions (Slice 3a)
+
+After the two commits above, compare the rename with the initial import. Resolve latest once and use the ID to keep subsequent reads on the same snapshot.
+
+```blood
+let base = lore.RevisionSpecifier.number(1, "main")
+let detail = repo.revision_detail(lore.RevisionSpecifier.latest("main"))?
+let tip = lore.RevisionSpecifier.id(detail.revision.id)
+let direct = repo.first_parent(detail.revision)?
+let parents = repo.parents(detail.revision)?
+let related = repo.is_ancestor(base, tip)?
+let imported = repo.find_revision(.Metadata { key: "message", value: .Some("Add hero texture") })?
+let range = repo.history_between(base, tip)?
+let page = repo.history_page(lore.HistoryOptions { limit: .Some(1), only_branch: true })?
+if page.next is .Some(cursor) {
+    let older = repo.history_page(cursor)?
+    std.sys.Stdio.eprintln("Older revisions: ${older.revisions.len()}")
+}
+let versions = repo.file_history("textures/hero_v2.png")?
+let changes = repo.diff_with(base, tip, lore.DiffOptions {}) { update =>
+    if update is .Progress(p) { std.sys.Stdio.eprintln("Compared ${p.entries} entries") }
+}?
+for file in changes {
+    std.sys.Stdio.eprintln("${file.change.action} ${file.change.path}")
+}
+```
+
+- Use `repo.revision()` for the checked-out revision or pass a specifier. Detail adds first-parent deltas with size, modification and merge flags. Roots have no parents. Ancestry includes equality and both merge parents. Pass `true` as the third argument for first-parent ancestry.
+- `history_between(base, tip)` returns newest first, excluding base. It fails with `InvalidArguments` if base lies outside the first-parent chain. Page until `next` is `.None`. Choose either `branch` or `from_revision` for history, and use `since_ms` for a time cutoff. Search by `.Number(n)` or metadata returns the newest match or `.None`.
+- Use `repo.diff(base, tip)` for asset manifests. Compare `old_address` and `new_address` or call `file.modified()` for an in-place edit (Lore action `.Keep`). Check `change.previous_path` for moves and copies. For text, pass `lore.DiffOptions { paths: ["scene.json"], patches: true, context_lines: 3 }` as the third argument. A patch is optional and can contain a binary marker. Keep patches off for large media.
+
 ### Provenance commits for generated assets
 
 Record outputs from `bloodshot` or `blood-sound` by writing bytes to the working tree, batch-staging them, and committing with a tool identity and structured provenance in the commit message:
@@ -218,7 +249,7 @@ Do not document or call these as high-level `lore.*` functions yet:
 
 | Phase / Slice | Scope |
 | --- | --- |
-| Phase 1 Slice 3 | Revision lookup, parent traversal, ranges, diffs, branches, merges |
+| Phase 1 Slice 3b | Branches and merges |
 | Phase 1 Slice 4 | Writing typed metadata and dependencies (reading `Revision.metadata` works now) |
 | Phase 1 Slice 5 | Revision trees and direct content store access |
 | Phase 1 Slice 6 | Locks, notifications, authentication |

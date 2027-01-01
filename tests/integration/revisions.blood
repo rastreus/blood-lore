@@ -1,0 +1,142 @@
+namespace integration
+
+priv fn check_revisions(repo: lore.Repository, first: lore.Revision, second: lore.Revision, path: str, before: str, after: str) needs { lore.Capi, lore.Sys, std.sys.Stdio } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let base = lore.RevisionSpecifier.number(1, "main")
+    let tip = lore.RevisionSpecifier.latest("main")
+    let detail = repo.revision_detail(tip)?
+    let rev = detail.revision
+    expect(rev.id == second.id && rev.message() == .Some("Second") && rev.number == 2, "revision", "wrong head or metadata")?
+    expect(repo.revision()?.id == second.id && repo.revision(lore.RevisionSpecifier.id(first.id))?.id == first.id, "revision", "current or ID")?
+    let parent = repo.first_parent(rev)?
+    let parents = repo.parents(rev)?
+    expect(parent is .Some(p) && p.id == first.id && parents.len() == 1 && parents[0].id == first.id, "parents", "wrong parent")?
+    expect(repo.first_parent(parents[0])?.is_none() && repo.parents(parents[0])?.is_empty(), "parents", "root")?
+    expect(repo.is_ancestor(base, tip)? && repo.is_ancestor(base, tip, true)? && repo.is_ancestor(base, base)? && !repo.is_ancestor(tip, base)?, "ancestry", "wrong reachability")?
+    let found = repo.find_revision(.Metadata { key: "message", value: .Some("First") })?
+    expect(found is .Some(r) && r.id == first.id, "find", "metadata")?
+    expect(repo.find_revision(.Number(2))? is .Some(r) && r.id == second.id, "find", "number")?
+    expect(repo.find_revision(.Number(9999))?.is_none(), "find", "missing number")?
+    let invalid: Option<lore.Error> = try {
+        let _ = repo.history_page(lore.HistoryOptions { limit: .Some(0) })?
+        .None
+    } catch { e => .Some(e) }
+    expect(invalid is .Some(e) && e.kind == .InvalidArguments, "page", "zero page size")?
+    let page = repo.history_page(lore.HistoryOptions { limit: .Some(1), branch: .Some("main"), only_branch: true })?
+    expect(page.revisions.len() == 1 && page.revisions[0].id == second.id, "page", "first page")?
+    let .Some(cursor) = page.next else { fail TestFailed { name: "page", why: "missing cursor" } }
+    expect(cursor.only_branch && cursor.branch.is_none() && cursor.from_revision == .Some(first.id.to_hex()), "page", "cursor")?
+    let last = repo.history_page(cursor)?
+    expect(last.revisions.len() == 1 && last.revisions[0].id == first.id && last.next.is_none(), "page", "last page")?
+    let counts: Vec<u64> = []
+    let range = repo.history_between_with(base, tip) { u =>
+        if u is .Progress(p) { counts.push(p.revisions) }
+    }?
+    expect(counts == [1], "range", "progress")?
+    let reverse: Option<lore.Error> = try {
+        let _ = repo.history_between(tip, base)?
+        .None
+    } catch { e => .Some(e) }
+    expect(reverse is .Some(e) && e.kind == .InvalidArguments, "range", "reverse range")?
+    let missing: Option<lore.Error> = try {
+        let _ = repo.revision(lore.RevisionSpecifier.number(9999))?
+        .None
+    } catch { e => .Some(e) }
+    expect(missing is .Some(e) && e.kind == .RevisionNotFound && e.code == 88, "revision", "missing number")?
+    let future = repo.history_page(lore.HistoryOptions { since_ms: .Some(4102444800000) })?
+    expect(future.revisions.is_empty() && future.next.is_none(), "history", "date filter")?
+    expect(range.len() == 1 && range[0].id == second.id && repo.history_between(base, base)?.is_empty(), "range", "endpoints")?
+    let progress: Vec<u64> = []
+    let files = repo.diff_with(base, tip, lore.DiffOptions { patches: true, paths: [path.clone()] }) { update =>
+        if update is .Progress(p) { progress.push(p.entries) }
+    }?
+    expect(files.len() == 1 && progress == [1], "diff", "path filter or progress")?
+    let f = files[0]
+    let patch = f.patch ?? ""
+    expect(detail.changes.len() == 1 && detail.changes[0].modified && detail.changes[0].change.path == path, "detail", "missing delta")?
+    expect(f.modified() && f.change.action == .Keep, "diff", "modified content")?
+    let reports: Vec<u64> = []
+    let versions = repo.file_history_with(path, lore.FileHistoryOptions {}) { update =>
+        if update is .Progress(p) { reports.push(p.revisions) }
+    }?
+    expect(reports == [1, 2], "file history", "progress")?
+    expect(versions.len() == 2 && versions[0].revision.message() == .Some("Second") && versions[1].revision.id == first.id, "file history", "metadata or order")?
+    expect(versions[0].address == f.new_address && versions[1].address == f.old_address && versions[0].size == after.len() + 1, "file history", "address or size")?
+    let limited = repo.file_history(path, lore.FileHistoryOptions { limit: .Some(1) })?
+    expect(limited.len() == 1 && limited[0].revision.message() == .Some("Second"), "file history", "limit")?
+    expect(f.change.path == path && f.old_address.is_some() && f.new_address.is_some() && f.old_address != f.new_address, "diff", "content addresses")?
+    expect(patch.contains("-$before") && patch.contains("+$after"), "diff", "missing patch")?
+    expect(repo.diff(tip, tip)?.is_empty(), "diff", "identical revisions")?
+    pass("revision detail, parents, ancestry, search, paged history, range and patch")?
+}
+
+priv fn check_assets(base: str, remote: str = "") needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError, TestFailed } {
+    let dir = "$base/media"
+    std.sys.Fs.make_dir_all(dir)?
+    let repo = lore.Repository.create(dir, lore.Repository.CreateOptions {
+        name: if remote.is_empty() { "media" } else { "$remote/media" }
+        config: lore.Repository.Config { offline: remote.is_empty(), identity: .Some(WHO) }
+    })?
+    std.sys.Fs.write("$dir/audio.bin", [0, 255, 1])?
+    std.sys.write_text("$dir/spacing.txt", "a b\n")?
+    std.sys.write_text("$dir/old.txt", "gone\n")?
+    let _ = repo.stage(["."])?
+    let one = repo.commit("Original")?
+    if !remote.is_empty() { let _ = repo.push()? }
+    std.sys.Fs.write("$dir/audio.bin", [0, 254, 2])?
+    std.sys.Fs.rename("$dir/old.txt", "$base/removed.txt")?
+    std.sys.write_text("$dir/spacing.txt", "a   b  \n")?
+    std.sys.write_text("$dir/new.txt", "new\n")?
+    let _ = repo.stage(["."])?
+    let two = repo.commit("Replace")?
+    if !remote.is_empty() { let _ = repo.push()? }
+    let start = lore.RevisionSpecifier.id(one.id)
+    let end = lore.RevisionSpecifier.id(two.id)
+    let changes = repo.diff(start, end, lore.DiffOptions { patches: true })?
+    let added = false
+    let removed = false
+    let modified = false
+    for f in changes {
+        if f.change.path == "new.txt" { added = f.change.action == .Add && f.old_address.is_none() && f.new_address.is_some() }
+        if f.change.path == "old.txt" { removed = f.change.action == .Delete && f.old_address.is_some() && f.new_address.is_none() }
+        if f.change.path == "audio.bin" { modified = f.modified() && f.patch == .Some("Binary files differ\n") }
+    }
+    expect(added && removed && modified, "asset diff", "add/delete/binary change")?
+    let spaces = repo.diff(start, end, lore.DiffOptions {
+        paths: ["spacing.txt"]
+        patches: true
+        ignore_whitespace_eol: true
+        ignore_whitespace_inline: true
+        context_lines: 0
+    })?
+    expect(spaces.len() == 1 && spaces[0].modified() && spaces[0].patch.is_none(), "asset diff", "whitespace options")?
+    let selected = repo.diff(start, end, lore.DiffOptions { paths: ["new.txt"] })?
+    expect(selected.len() == 1 && selected[0].change.path == "new.txt" && selected[0].patch.is_none(), "asset diff", "path filter")?
+    if !remote.is_empty() {
+        let config = lore.Repository.Config { offline: false, identity: .Some(WHO) }
+        let peer = lore.Repository.clone_from("$remote/media", "$base/peer", lore.Repository.CloneOptions { config })?
+        std.sys.write_text("$dir/scene", "scene")?
+        let _ = repo.stage(["scene"])?
+        let left = repo.commit("Scene")?
+        let _ = repo.push()?
+        std.sys.write_text("${peer.path}/music", "music")?
+        let _ = peer.stage(["music"])?
+        let right = peer.commit("Music")?
+        let _ = peer.sync()?
+        check_merge(peer, left.id, right.id)?
+        let offline = lore.Repository.open(peer.path)?
+        check_merge(offline, left.id, right.id)?
+        pass("both parents of synced divergence, online and offline")?
+    }
+    pass("asset additions, deletions, binary changes and path selection")?
+}
+
+priv fn check_merge(repo: lore.Repository, left: lore.RevisionId, right: lore.RevisionId) needs { lore.Capi, lore.Sys } fails { lore.Error, TestFailed } {
+    let merge = repo.revision()?
+    let parents = repo.parents(merge)?
+    expect(parents.len() == 2 && merge.parents.contains(left) && merge.parents.contains(right), "merge", "missing parent")?
+    let direct = repo.first_parent(merge)?
+    expect(direct is .Some(r) && r.id == parents[0].id && parents[1].id == merge.parents[1], "merge", "parent order")?
+    let other = lore.RevisionSpecifier.id(parents[1].id)
+    let tip = lore.RevisionSpecifier.id(merge.id)
+    expect(repo.is_ancestor(other, tip)? && !repo.is_ancestor(other, tip, true)?, "merge", "second-parent reachability")?
+}

@@ -138,10 +138,37 @@ The test suites cover the first item. The rest come from a separate probe of the
 - **An online sync succeeds when the server is down.** Lore returns status 0 and resolves the target from local history. The first version of the binding dropped the flags that say so, which made this look like being up to date. `SyncResult.server_answered` now reports `remote_authorized` from `LORE_EVENT_REVISION_SYNC_TARGET`. The neighboring flags don't work for this: `remote_available` was 1 with the server down, and `local` was 1 on online syncs whose revisions were already held. `Status.remote_available` was false with the server down.
 - Pushing after someone else has pushed fails with `41 The branch's latest revision has moved on; sync to bring in its new revisions` (`BranchAdvanced`). Without conflicts, the sync that follows commits the merge itself: it returned the new revision with `is_merge` false, and the next push worked.
 - With `allow_fast_forward`, that push succeeds. The server makes a new revision, so `PushResult.revision` isn't the local commit, and the local repository stays on its own until the next sync.
-- A sync with conflicting edits to one file succeeds with `is_merge` and `has_conflicts` true and `revision_number` 0. Resolving it needs Slice 3.
+- A sync with conflicting edits to one file succeeds with `is_merge` and `has_conflicts` true and `revision_number` 0. Resolving it needs Slice 3b.
 - Pushing before the first commit fails with `-1 reconciling branch history: failed to find a branch point` (`Internal`). Pushing an unknown branch fails with 87 (`BranchNotFound`).
 - Cloning a repository the server doesn't have fails with 79 (`NotFound`), not 89 (`RepositoryNotFound`). Cloning into a directory that already has one fails with 58 (`RepositoryAlreadyExists`).
 
-### Recommended Slice 3
+## Slice 3a revisions, history and diffs
 
-Extend the existing revision and history API with revision lookup, parent traversal, ranges, pagination and file diffs. Reuse specifiers for branch listing, creation, switching and merge targets. Exercise divergent histories, fast-forward, conflicts, resolution and abort against both offline repositories and the loopback server.
+The manual port follows lore-swift’s `Repository+Revisions.swift` and `Repository+Files.swift`. All repository reads honor the caller’s offline configuration and propagate `lore.Error`. Default revision arguments denote the working copy’s current revision. Use `RevisionSpecifier.latest()` to ask for the branch tip.
+
+| Call | Behavior |
+| --- | --- |
+| `revision(spec)`, `revision_detail(spec)` | Resolve the ID, number, ordered parent IDs and typed metadata. Detail adds `RevisionDelta` entries with a `FileChange`, size, modified and merged flags relative to the first parent. Directories are included. |
+| `find_revision(query)` | Search the current branch’s first-parent history by positive `.Number(n)` or `.Metadata { key, value }`. Omit the value with `.None` for key search. Return the newest matching revision or `.None`. |
+| `first_parent(rev)`, `parents(rev)` | Resolve a loaded revision’s parent IDs in Lore order. A root yields `.None` and an empty vector respectively. |
+| `is_ancestor(base, tip, first_only)` | Inclusive reachability, following both merge parents unless first_only is true. Iterative traversal visits each distinct ancestor at most once, with a revision lookup per visited node. |
+| `history_page(options)` | Return `HistoryPage { revisions, next }`. Pass next back unchanged. The page size defaults to 50 and accepts 1 through 4294967294. One extra entry supplies the next start ID without repeating the boundary or chasing a moving tip. Date and only_branch carry forward. |
+| `history_between(base, tip)` | Return the first-parent range (base, tip] newest first, in requests of up to 129 entries including lookahead. Equal endpoints give an empty vector. A base outside that chain fails with InvalidArguments. |
+| `file_history(path, options)` | Return `FileRevision` entries with revision metadata, change, size and content address. Options include start specifier, branch, positive limit and initial search depth. |
+| `diff(source, target, options)` | Return `FileDiff` entries with action, node kind, current and previous paths in `change`, old and new addresses, and optional patch. Paths default to all. Request patches explicitly, with context_lines (default 3), ignore_whitespace_eol and ignore_whitespace_inline. |
+
+`history_updates`, `history_between_with`, `is_ancestor_with` and `file_history_with` deliver `Update<HistoryProgress>` with revision counts. Ancestry reports visited nodes. Range counts exclude the base and lookahead. `diff_with` counts entries via `Update<DiffProgress>`. These counts come from the binding. Calls using the log-aware pump also forward logs, while individual revision lookups discard logs. Keep callbacks short. For bounded memory, consume history pages individually. A range still accumulates its whole result.
+
+### Verified Lore 0.16.0 behaviors (Slice 3a)
+
+Verified on 2027-01-01 with 0.16.0+3224. The shared native and loopback cases are in `tests/integration/revisions.blood`.
+
+- Direct lookup of `@9999` on the two-revision fixture returned 88 (`RevisionNotFound`), message `revision not found: @9999`. The number search instead failed with `-1 no revision found`. Like Swift, the binding maps only that internal error and message to a search miss.
+- A page continuation with both the branch name and revision hash failed with `-1 cannot specify both revision and branch in history options`. History now rejects that combination as InvalidArguments. The cursor uses the hash alone and retains only_branch.
+- File history with length 1 on a file edited twice exceeded the requested length. The reader caps output and ignores trailing entries and their metadata while draining through END.
+- A text edit returned Keep and distinct addresses. A whitespace-only edit with both whitespace flags set still returned a changed path and distinct addresses with no patch. The binary fixture returned the literal patch `Binary files differ\n`. The binding preserves Lore’s text, including the newline. Missing addresses on additions and deletions decode as `.None`.
+- The loopback clone compared main@1 to pushed and synced main@2 and returned the expected removed and inserted text. A separate repository with non-overlapping changes on two clients produced a two-parent revision on sync. Both online and offline reads resolved the parents in order. The second parent was reachable only with all-parent traversal.
+
+### Slice 3b handoff
+
+Use the divergence fixture in `check_assets` and the Slice 2 findings above for branch listing, creation, switching, fast-forward, conflict resolution and abort. The current merge test exercises reads after automatic sync. Explicit merge operations and branch-point filtering across named branches remain for 3b.

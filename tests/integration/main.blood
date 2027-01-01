@@ -244,6 +244,10 @@ priv fn run_all(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sy
     std.sys.write_text("${h_repo.path}/doc.txt", "two\n")?
     let _ = h_repo.stage(["doc.txt"])?
     let c2 = h_repo.commit("Second")?
+    check_revisions(h_repo, c1, c2, "doc.txt", "one", "two")?
+    count += 1
+    check_assets(base)?
+    count += 1
     expect(c2.number == 2 && c2.parents.len() == 1 && c2.parents[0] == c1.id, "commit_chain", "c2 parent chain wrong")?
     expect(c2.branch_id == c1.branch_id, "commit_chain", "branch_id changed between commits")?
 

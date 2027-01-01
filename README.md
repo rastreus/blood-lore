@@ -4,7 +4,7 @@
 
 Blood bindings for Lore, the version control system from Epic Games. They call Lore's own C library. This is not a port of Lore, it doesn't run the `lore` command, and it isn't affiliated with or endorsed by Epic Games.
 
-The [Phase 1 bindings](docs/PHASE1.md) provide generated raw C declarations, a repackaged native archive, and the Slice 1 core Blood API (errors, hardened event pump, IDs/metadata, repository create/open, stage/unstage/stage_move, commit, status, history). Slice 2 adds push, clone, sync, revision specifiers and caller-thread progress and log callbacks. The Phase 0 spike remains intact.
+The [Phase 1 bindings](docs/PHASE1.md) provide generated raw C declarations, a repackaged native archive, and the Slice 1 core Blood API (errors, hardened event pump, IDs/metadata, repository create/open, stage/unstage/stage_move, commit, status, history). Slice 2 adds push, clone, sync, revision specifiers and caller-thread progress and log callbacks. Slice 3a adds revision lookup, ancestry, paged history, file history and diffs. The Phase 0 spike remains intact.
 
 For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
 
@@ -60,6 +60,24 @@ Without that copy the program stops with `Library not loaded: @rpath/liblore.dyl
 | the first `blood build`, or `blood pkg fetch` | The 21 MB archive from this repository's `liblore-v0.16.0` release, checked against the SHA-256 in `lore/package.blood`. |
 | later builds, in any project | Nothing. The archive is cached by its digest. |
 
+## Compare revisions
+
+Given a repository with commits on main, inspect changes since its first revision.
+
+```blood
+let base = lore.RevisionSpecifier.number(1, "main")
+let head = repo.revision(lore.RevisionSpecifier.latest("main"))?
+let tip = lore.RevisionSpecifier.id(head.id)
+let revisions = repo.history_between(base, tip)?
+let files = repo.diff(base, tip, lore.DiffOptions { patches: true })?
+for file in files {
+    if file.modified() { std.sys.Stdio.eprintln("Modified ${file.change.path}") }
+    if file.patch is .Some(text) { std.sys.Stdio.eprintln(text) }
+}
+```
+
+Ranges follow the first parent, newest first, excluding the base. Use `history_page` and its `next` options to fetch a page at a time. For binary assets, omit the diff options to get actions, paths and content addresses without generating patches. See the [consumer examples](skill/SKILL.md#compare-asset-revisions-slice-3a) and [verified findings](docs/PHASE1.md#slice-3a-revisions-history-and-diffs).
+
 ## Remote operations
 
 Create the source with a repository URL as its name and an online configuration. Inside a function with `lore.Capi`, `lore.Sys` and `std.sys.Stdio` available, a first push and checkout look like this once the source has a commit.
@@ -108,14 +126,14 @@ Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` o
 
 ## Layout
 
-- `lore/`: the bindings. Clang supplies the declarations in `capi.blood` and layout checks in `capi_tests.blood`. `events.blood` pumps events from Lore's threads over a pipe. `error.blood`, `ids.blood`, `types.blood`, `decode.blood`, `library.blood`, `call.blood`, and `repository.blood` provide the Slice 1 core API, with VM unit tests in `*_tests.blood`. `remote.blood` implements Slice 2.
+- `lore/`: the bindings. Clang supplies the declarations in `capi.blood` and layout checks in `capi_tests.blood`. `events.blood` pumps events from Lore's threads over a pipe. `error.blood`, `ids.blood`, `types.blood`, `decode.blood`, `library.blood`, `call.blood`, and `repository.blood` provide the Slice 1 core API, with VM unit tests in `*_tests.blood`. `remote.blood` implements Slice 2. `revisions.blood` and `diff.blood` implement Slice 3a.
 - `examples/quickstart/`: end-to-end walkthrough of the Slice 1 API.
 - `tests/integration/`: native real-library integration suite (workaround while `blood test --engine native` cannot stage `liblore.dylib` beside its cached runtime dylib).
 - `spike/`: the Phase 0 program.
 - `skill/SKILL.md`: agent skill for consuming `blood-lore` in other Blood projects.
 - `AGENTS.md`: guide for agents working in this repository.
 - `docs/SPIKE.md`: what the spike found, and the shape it recommends for Phase 1.
-- `docs/PHASE1.md`: generated declarations, repackaged archive, Slice 1 and 2 API notes and Slice 3 handoff.
+- `docs/PHASE1.md`: generated declarations, repackaged archive, API notes through Slice 3a and Slice 3b handoff.
 - `fetch-lore.sh`: rebuilds the Blood native archive in `build/` from Lore's release and installs it under `lore/vendor/`, which supplies the generator's header and the library the scripts copy beside each program. Both directories are ignored.
 
 ## Plan
@@ -124,7 +142,7 @@ Place Epic’s `loreserver-v0.16.0-aarch64-apple-darwin.tar.gz` under `build/` o
 1. **Core bindings**, in the order lore-swift covers the API:
    1. errors, create, stage, commit, status — **Done**: see [docs/PHASE1.md](docs/PHASE1.md)
    2. push, clone, sync with progress and logs — **Done**: verified against a live `loreserver` 0.16.0 on 2027-01-01
-   3. revisions, history, diffs, branches and merges
+   3. **3a complete** — revisions, history and diffs. **3b next** — branches and merges.
    4. metadata and dependencies
    5. revision trees and the content store
    6. locks, notifications, authentication

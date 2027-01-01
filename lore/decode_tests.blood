@@ -241,3 +241,37 @@ test "FileAction and NodeKind conversions and Show" {
     assert NodeKind.from_raw(LORE_NODE_TYPE_LINK) == .Some(.Link)
     assert NodeKind.from_raw(42) is .None
 }
+
+test "revision info skips repository bytes and keeps both parents in order" {
+    let info_event = blank_event(LORE_EVENT_REVISION_INFO)
+    fill_seq(mut info_event.data, 16, 32, 1)
+    put_u64_le(mut info_event.data, 48, 4294967298)
+    fill_seq(mut info_event.data, 56, 32, 2)
+    fill_seq(mut info_event.data, 88, 32, 3)
+    let result = assemble_history([info_event.clone()])
+    assert result.len() == 1 && result[0].number == 4294967298
+    assert result[0].id == RevisionId.from_bytes(info_event.data[16..48])?
+    assert result[0].parents == [RevisionId.from_bytes(info_event.data[56..88])?, RevisionId.from_bytes(info_event.data[88..120])?]
+    assert decode_revision(info_event.data[0..103]).is_none()
+}
+
+test "diff copies both paths, unaligned addresses and only the matching patch" {
+    let ev = blank_event(LORE_EVENT_REVISION_DIFF_FILE, ["雪.wav", "old.wav"])
+    put_u32_le(mut ev.data, 16, LORE_FILE_ACTION_MOVE)
+    ev.data[20] = 1
+    fill_seq(mut ev.data, 22, 48, 1)
+    fill_seq(mut ev.data, 70, 48, 2)
+    let files: Vec<FileDiff> = []
+    append_diff(mut files, ev)
+    assert files[0].change.previous_path == .Some("old.wav")
+    assert files[0].change.kind == .Some(.File) && files[0].change.action == .Move
+    assert files[0].old_address == .Some(ContentAddress.from_bytes(ev.data[22..54], ev.data[54..70])?)
+    assert files[0].new_address == .Some(ContentAddress.from_bytes(ev.data[70..102], ev.data[102..118])?)
+    append_diff(mut files, blank_event(LORE_EVENT_FILE_DIFF, ["other", "bad"]))
+    assert files[0].patch.is_none()
+    append_diff(mut files, blank_event(LORE_EVENT_FILE_DIFF, ["雪.wav", "patch"]))
+    assert files[0].patch == .Some("patch")
+    append_diff(mut files, blank_event(LORE_EVENT_REVISION_DIFF_FILE, ["assets", ""]))
+    assert files[1].change.kind == .Some(.Directory) && files[1].old_address.is_none()
+    assert !files[1].modified() && files[1].change.previous_path.is_none()
+}

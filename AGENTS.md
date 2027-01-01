@@ -23,12 +23,12 @@ Blood 0.0.30 bindings for Lore 0.16.0. Read [docs/SPIKE.md](docs/SPIKE.md) and [
 
 - `lore/` — the published package:
   - Generated (do not edit): `capi.blood` (356 functions, 424 constants), `capi_tests.blood` (524 struct layout checks).
-  - Hand-written: `package.blood`, `library.blood`, `error.blood`, `events.blood`, `text.blood`, `call.blood`, `ids.blood`, `types.blood`, `decode.blood`, `repository.blood`, `remote.blood`.
+  - Hand-written: `package.blood`, `library.blood`, `error.blood`, `events.blood`, `text.blood`, `call.blood`, `ids.blood`, `types.blood`, `decode.blood`, `repository.blood`, `remote.blood`, `revisions.blood`, `diff.blood`.
   - Unit tests (VM): `*_tests.blood` (`capi_tests.blood`, `spike_layout_tests.blood`, `error_tests.blood`, `ids_tests.blood`, `decode_tests.blood`, `remote_tests.blood`).
   - Ignored local vendor directory: `lore/vendor/` (header for `tools/generate.py`, dylib copied beside built binaries by repo scripts).
 - `tools/` — `generate.py` (clang JSON AST and record layouts -> `lore/capi.blood` + `lore/capi_tests.blood`), `repack.py` (normalizes upstream tarball into `lib/`, `include/`, notices).
 - `examples/quickstart/` + `examples/quickstart.sh` — end-to-end Slice 1 walkthrough.
-- `tests/integration/` (`main.blood`, `server.blood`) + `test-native.sh` + `test-server.py` — real-library native integration suite and optional loopback server harness.
+- `tests/integration/` (`main.blood`, `server.blood`, `revisions.blood`) + `test-native.sh` + `test-server.py` — real-library native integration suite and optional loopback server harness.
 - `spike/` + `spike.sh` — Phase 0 spike (kept intact as a smoke test).
 - `skill/SKILL.md` — agent skill for consuming `blood-lore` in downstream Blood projects.
 - `docs/SPIKE.md`, `docs/PHASE1.md` — architecture, verified Lore behaviors, API notes, and slice handoffs.
@@ -73,6 +73,7 @@ Optional loopback server test (never downloads the server): place `loreserver-v0
 - **Online sync succeeds with the server down.** Lore returns status 0 and uses local history. In `LORE_EVENT_REVISION_SYNC_TARGET`, `remote_available` only means a remote is configured, and `local` is also set on ordinary online syncs. Only `remote_authorized` tells them apart, exposed as `SyncResult.server_answered`.
 - **Identity-less commits succeed silently.** In an offline repository, Lore 0.16.0 commits with `identity: .None` without failing with `MissingIdentity` (110) — the commit simply has no `created-by` metadata.
 - **Per-user directory under `HOME`.** Lore creates `~/Library/Application Support/com.epicgames.lore` even for offline `.Local` repositories. Repo scripts isolate `HOME` inside `build/scratch/`.
+- **Slice 3a reads.** Use `revision`, `revision_detail`, `find_revision`, `parents`, `first_parent`, `is_ancestor`, `history_page`, `history_between`, `file_history` and `diff`. History cursors pin the first unseen ID and clear the branch name. Lore refuses both together. File history may exceed its limit. Keep draining without attaching excess metadata. A changed file can have action `.Keep`. See [Slice 3a](docs/PHASE1.md#slice-3a-revisions-history-and-diffs) before changing traversal or diff decoding.
 - **Naming and lifecycle.** Blood 0.0.30 rejected `Repository.clone` with `not_built_yet: ownership`, so the method is `Repository.clone_from` (and `clone_with`). Call `lore.shutdown()` at most once after all calls finish; later calls fail with `Error.Kind.ShutDown` (193).
 
 ## Verification before calling work done

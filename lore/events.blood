@@ -60,6 +60,9 @@ priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
         LORE_EVENT_REPOSITORY_CREATE => [16, 32]
         LORE_EVENT_REPOSITORY_STATUS_REVISION => [32]
         LORE_EVENT_REPOSITORY_STATUS_FILE => [0, 40]
+        LORE_EVENT_REVISION_DIFF_FILE => [0, 120]
+        LORE_EVENT_FILE_DIFF => [0, 16]
+        LORE_EVENT_FILE_HISTORY => [0, 200]
         LORE_EVENT_REVISION_INFO_DELTA => [0, 32]
         LORE_EVENT_METADATA => if std.bytes.load_u32_le(event, DATA + 16) == LORE_METADATA_TYPE_STRING { [0, 24] } else { [0] }
         _ => []

@@ -58,6 +58,8 @@ priv fn round_trip(base: str, remote: str) needs { std.sys.Fs, std.sys.Stdio, lo
     expect(contents == std.bytes.of_str("second revision\n"), "sync", "wrong file bytes")?
     let unchanged = copy.sync()?
     expect(unchanged == synced, "sync", "no-op lost target")?
+    check_revisions(copy, first, second, "note.txt", "first", "second revision")?
+    check_assets(base, remote)?
     pass("sync main@2 ${second.id}, clean tree and file bytes match (${updates.len()} progress)")?
 }
 

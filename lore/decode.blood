@@ -148,20 +148,19 @@ priv fn decode_commit_revision(event: Event) -> Option<(Option<RepositoryId>, Re
     .Some((repo_id, Revision { id, number, parents, branch_id, metadata: Map.new() }))
 }
 
-priv fn decode_history_entry(event: Event) -> Option<Revision> {
-    if event.tag != LORE_EVENT_REVISION_HISTORY_ENTRY || event.data.len() < 104 {
-        return .None
-    }
-    let id = match revision_id_from_slice(event.data[0..32]) {
+// INFO prefixes the same revision layout as HISTORY_ENTRY with a repository ID.
+priv fn decode_revision(data: [u8]) -> Option<Revision> {
+    if data.len() < 104 { return .None }
+    let id = match revision_id_from_slice(data[0..32]) {
         .Some(r) => r
         .None => return .None
     }
-    let number = std.bytes.load_u64_le(event.data, 32)
+    let number = std.bytes.load_u64_le(data, 32)
     let parents: Vec<RevisionId> = []
-    if revision_id_from_slice(event.data[40..72]) is .Some(p0) {
+    if revision_id_from_slice(data[40..72]) is .Some(p0) {
         parents.push(p0)
     }
-    if revision_id_from_slice(event.data[72..104]) is .Some(p1) {
+    if revision_id_from_slice(data[72..104]) is .Some(p1) {
         parents.push(p1)
     }
     .Some(Revision { id, number, parents, branch_id: .None, metadata: Map.new() })
@@ -220,17 +219,21 @@ priv fn assemble_commit_revision(events: Vec<Event>, repo_id: RepositoryId) -> O
 /// `LORE_EVENT_METADATA` entries.
 priv fn assemble_history(events: Vec<Event>) -> Vec<Revision> {
     let revisions: Vec<Revision> = []
-    for ev in events {
-        if ev.tag == LORE_EVENT_REVISION_HISTORY_ENTRY {
-            if decode_history_entry(ev) is .Some(rev) {
-                revisions.push(move rev)
-            }
-        } else if ev.tag == LORE_EVENT_METADATA && revisions.len() > 0 {
-            if decode_metadata(ev) is .Some((key, value)) {
-                let idx = revisions.len() - 1
-                attach_metadata(mut revisions[idx], key, move value)
-            }
+    for ev in events { append_revision(mut revisions, ev) }
+    revisions
+}
+
+priv fn append_revision(mut revisions: Vec<Revision>, ev: Event) {
+    if ev.tag == LORE_EVENT_REVISION_HISTORY_ENTRY || ev.tag == LORE_EVENT_REVISION_INFO {
+        let offset: u64 = if ev.tag == LORE_EVENT_REVISION_INFO { 16 } else { 0 }
+        if ev.data.len() < offset { return }
+        if decode_revision(ev.data[offset..ev.data.len()]) is .Some(rev) {
+            revisions.push(move rev)
+        }
+    } else if ev.tag == LORE_EVENT_METADATA && revisions.len() > 0 {
+        if decode_metadata(ev) is .Some((key, value)) {
+            let idx = revisions.len() - 1
+            attach_metadata(mut revisions[idx], key, move value)
         }
     }
-    revisions
 }

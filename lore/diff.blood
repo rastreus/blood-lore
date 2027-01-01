@@ -1,0 +1,156 @@
+namespace lore
+
+@derive(Eq)
+pub struct DiffOptions {
+    pub paths: Vec<str> = []
+    pub patches: bool = false
+    pub context_lines: u32 = 3
+    pub ignore_whitespace_eol: bool = false
+    pub ignore_whitespace_inline: bool = false
+}
+
+@derive(Eq)
+pub struct FileDiff {
+    pub change: FileChange
+    pub old_address: Option<ContentAddress>
+    pub new_address: Option<ContentAddress>
+    pub patch: Option<str> = .None
+}
+
+priv fn content_at(data: [u8], offset: u64) -> Option<ContentAddress> {
+    if is_all_zero(data[offset..offset + 48]) { return .None }
+    .Some(ContentAddress {
+        hash: copy_32(data[offset..offset + 32])
+        context: copy_16(data[offset + 32..offset + 48])
+    })
+}
+
+priv fn append_diff(mut files: Vec<FileDiff>, ev: Event) {
+    if ev.tag == LORE_EVENT_REVISION_DIFF_FILE && ev.data.len() >= 118 {
+        let file = ev.data[20] != 0 || ev.data[21] != 0
+        files.push(FileDiff {
+            change: FileChange {
+                path: event_text(ev, 0)
+                previous_path: non_empty(event_text(ev, 1))
+                action: FileAction.from_raw(std.bytes.load_u32_le(ev.data, 16))
+                kind: if file { .Some(.File) } else { .Some(.Directory) }
+            }
+            old_address: content_at(ev.data, 22)
+            new_address: content_at(ev.data, 70)
+        })
+    } else if ev.tag == LORE_EVENT_FILE_DIFF && !files.is_empty() {
+        let last = files.len() - 1
+        if files[last].change.path == event_text(ev, 0) {
+            files[last].patch = .Some(event_text(ev, 1))
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct DiffProgress { pub entries: u64 }
+
+pub fn Repository.diff(repo: Repository, source: RevisionSpecifier, target: RevisionSpecifier = RevisionSpecifier { raw: "" }, options: DiffOptions = DiffOptions {}) -> Vec<FileDiff> needs { Capi, Sys } fails { Error } {
+    repo.diff_with(source, target, options) { _ => () }?
+}
+
+pub fn Repository.diff_with(repo: Repository, source: RevisionSpecifier, target: RevisionSpecifier, options: DiffOptions, update: Update<DiffProgress> -> ()) -> Vec<FileDiff> needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(options.paths)?
+        defer text_array_release(move arr)
+        let args = RevisionDiffArgs {
+            revision_source: to_text(source.raw)?
+            revision_target: to_text(target.raw)?
+            paths: text_array_as_texts(arr)
+            file_diff: if options.patches { 1 } else { 0 }
+            context_lines: options.context_lines
+            ignore_whitespace_eol: if options.ignore_whitespace_eol { 1 } else { 0 }
+            ignore_whitespace_inline: if options.ignore_whitespace_inline { 1 } else { 0 }
+            ..RevisionDiffArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_diff_async(g, args, move p.callback())
+        move p
+    }
+    let files: Vec<FileDiff> = []
+    Pump.each_including_logs(move pump) { ev =>
+        if ev.log_entry() is .Some(entry) { update(.Log(move entry)) }
+        else {
+            append_diff(mut files, ev)
+            if ev.tag == LORE_EVENT_REVISION_DIFF_FILE {
+                update(.Progress(DiffProgress { entries: files.len() }))
+            }
+        }
+    }?
+    files
+}
+
+/// Lore reports modified content with the Keep action.
+pub fn FileDiff.modified(file: FileDiff) -> bool {
+    file.change.action == .Keep && file.old_address != file.new_address
+}
+
+@derive(Eq)
+pub struct FileHistoryOptions {
+    pub from_revision: Option<RevisionSpecifier> = .None
+    pub branch: Option<str> = .None
+    pub limit: Option<u32> = .None
+    pub depth: u32 = 0
+}
+
+pub struct FileRevision {
+    pub revision: Revision
+    pub change: FileChange
+    pub address: Option<ContentAddress>
+    pub size: u64
+}
+
+pub fn Repository.file_history(repo: Repository, path: str, options: FileHistoryOptions = FileHistoryOptions {}) -> Vec<FileRevision> needs { Capi, Sys } fails { Error } {
+    repo.file_history_with(path, options) { _ => () }?
+}
+
+pub fn Repository.file_history_with(repo: Repository, path: str, options: FileHistoryOptions, update: Update<HistoryProgress> -> ()) -> Vec<FileRevision> needs { Capi, Sys } fails { Error } {
+    if options.limit is .Some(0) { fail invalid_arguments("file history limit must be positive") }
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = FileHistoryArgs {
+            path: to_text(path)?
+            revision: revision_text(options.from_revision)?
+            branch: to_optional_text(options.branch)?
+            length: options.limit ?? 0
+            depth: options.depth
+            ..FileHistoryArgs {}
+        }
+        let p = Pump.open_or_fail()?
+        Capi.file_history_async(g, args, move p.callback())
+        move p
+    }
+    let entries: Vec<FileRevision> = []
+    // Lore 0.16 can emit an extra entry. Stop attaching metadata too, but drain through END.
+    let overflow = false
+    let limit = (options.limit ?? std.u32.MAX).to_u64()
+    Pump.each_including_logs(move pump) { ev =>
+        if ev.log_entry() is .Some(entry) { update(.Log(move entry)) }
+        else if ev.tag == LORE_EVENT_FILE_HISTORY {
+            if entries.len() >= limit { overflow = true }
+            if !overflow && decode_revision(ev.data[32..136]) is .Some(revision) {
+                entries.push(FileRevision {
+                    revision: move revision
+                    change: FileChange {
+                        path: event_text(ev, 0)
+                        previous_path: non_empty(event_text(ev, 1))
+                        action: FileAction.from_raw(std.bytes.load_u32_le(ev.data, 192))
+                        kind: .Some(.File)
+                    }
+                    address: content_at(ev.data, 136)
+                    size: std.bytes.load_u64_le(ev.data, 184)
+                })
+                update(.Progress(HistoryProgress { revisions: entries.len() }))
+            }
+        } else if !overflow && !entries.is_empty() && decode_metadata(ev) is .Some((key, value)) {
+            let last = entries.len() - 1
+            attach_metadata(mut entries[last].revision, key, move value)
+        }
+    }?
+    entries
+}

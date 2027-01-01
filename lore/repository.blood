@@ -278,6 +278,13 @@ pub fn Repository.history(repo: Repository, limit: Option<u32> = .None) -> Vec<R
 
 /// Lists revisions with explicit options. Rejects `limit == .Some(0)` because Lore treats 0 as unbounded.
 pub fn Repository.history_with(repo: Repository, options: HistoryOptions) -> Vec<Revision> needs { Capi, Sys } fails { Error } {
+    repo.history_updates(options) { _ => () }?
+}
+
+pub fn Repository.history_updates(repo: Repository, options: HistoryOptions, update: Update<HistoryProgress> -> ()) -> Vec<Revision> needs { Capi, Sys } fails { Error } {
+    if options.from_revision.is_some() && options.branch.is_some() {
+        fail invalid_arguments("choose a history start revision or a branch")
+    }
     let length: u32 = match options.limit {
         .Some(0) => fail invalid_arguments("history limit must be at least 1")
         .Some(n) => n
@@ -285,7 +292,7 @@ pub fn Repository.history_with(repo: Repository, options: HistoryOptions) -> Vec
     }
     let date: u64 = options.since_ms ?? 0
     let only_branch_flag: u8 = if options.only_branch { 1 } else { 0 }
-    let events = provide { std.mem.Arena } {
+    let pump = provide { std.mem.Arena } {
         let g = build_globals(repo.path, repo.config)?
         let args = HistoryArgs {
             revision: to_optional_text(options.from_revision)?
@@ -297,7 +304,17 @@ pub fn Repository.history_with(repo: Repository, options: HistoryOptions) -> Vec
         }
         let pump = Pump.open_or_fail()?
         Capi.revision_history_async(g, args, move pump.callback())
-        Pump.collect(move pump)?
+        move pump
     }
-    assemble_history(events)
+    let revisions: Vec<Revision> = []
+    Pump.each_including_logs(move pump) { ev =>
+        if ev.log_entry() is .Some(entry) { update(.Log(move entry)) }
+        else {
+            append_revision(mut revisions, ev)
+            if ev.tag == LORE_EVENT_REVISION_HISTORY_ENTRY {
+                update(.Progress(HistoryProgress { revisions: revisions.len() }))
+            }
+        }
+    }?
+    revisions
 }

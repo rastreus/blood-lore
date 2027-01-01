@@ -1,0 +1,188 @@
+namespace lore
+
+/// A change relative to the first parent, including directory entries.
+@derive(Eq)
+pub struct RevisionDelta {
+    pub change: FileChange
+    pub size: u64
+    pub modified: bool
+    pub merged: bool
+}
+
+pub struct RevisionDetail {
+    pub revision: Revision
+    pub changes: Vec<RevisionDelta>
+}
+
+priv fn info(repo: Repository, spec: RevisionSpecifier, delta: bool) -> RevisionDetail needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RevisionInfoArgs {
+            revision: to_text(spec.raw)?
+            delta: if delta { 1 } else { 0 }
+            ..RevisionInfoArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_info_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let revisions = assemble_history(events)
+    let revision = revisions.pop() catch { std.NotFound { .. } => fail internal_error("missing revision info") }
+    let changes: Vec<RevisionDelta> = []
+    for ev in events {
+        if ev.tag == LORE_EVENT_REVISION_INFO_DELTA {
+            changes.push(RevisionDelta {
+                change: FileChange {
+                    path: event_text(ev, 0)
+                    previous_path: non_empty(event_text(ev, 1))
+                    action: FileAction.from_raw(std.bytes.load_u32_le(ev.data, 24))
+                    kind: if ev.data[30] != 0 { .Some(.File) } else { .Some(.Directory) }
+                }
+                size: std.bytes.load_u64_le(ev.data, 16)
+                modified: ev.data[28] != 0
+                merged: ev.data[29] != 0
+            })
+        }
+    }
+    RevisionDetail { revision: move revision, changes: move changes }
+}
+
+pub fn Repository.revision(repo: Repository, spec: RevisionSpecifier = RevisionSpecifier { raw: "" }) -> Revision needs { Capi, Sys } fails { Error } {
+    let detail = info(repo, spec, false)?
+    detail.revision
+}
+
+pub fn Repository.revision_detail(repo: Repository, spec: RevisionSpecifier = RevisionSpecifier { raw: "" }) -> RevisionDetail needs { Capi, Sys } fails { Error } {
+    info(repo, spec, true)?
+}
+
+pub fn Repository.first_parent(repo: Repository, rev: Revision) -> Option<Revision> needs { Capi, Sys } fails { Error } {
+    if rev.parents.is_empty() { return .None }
+    .Some(repo.revision(RevisionSpecifier.id(rev.parents[0]))?)
+}
+
+pub fn Repository.parents(repo: Repository, rev: Revision) -> Vec<Revision> needs { Capi, Sys } fails { Error } {
+    let result: Vec<Revision> = []
+    for id in rev.parents { result.push(repo.revision(RevisionSpecifier.id(id))?) }
+    result
+}
+
+/// Reachability includes the revision itself. Follow both sides of merges by default.
+pub fn Repository.is_ancestor(repo: Repository, ancestor: RevisionSpecifier, descendant: RevisionSpecifier, first_only: bool = false) -> bool needs { Capi, Sys } fails { Error } {
+    repo.is_ancestor_with(ancestor, descendant, first_only) { _ => () }?
+}
+
+pub fn Repository.is_ancestor_with(repo: Repository, ancestor: RevisionSpecifier, descendant: RevisionSpecifier, first_only: bool, update: Update<HistoryProgress> -> ()) -> bool needs { Capi, Sys } fails { Error } {
+    let target = repo.revision(ancestor)?
+    let tip = repo.revision(descendant)?
+    if target.id == tip.id { return true }
+    let pending: Vec<RevisionId> = []
+    let seen = std.Set.new<RevisionId>()
+    let current = tip
+    let visited: u64 = 0
+    loop {
+        visited += 1
+        update(.Progress(HistoryProgress { revisions: visited }))
+        for id in current.parents {
+            if id == target.id { return true }
+            if seen.insert(id) { pending.push(id) }
+            if first_only { break }
+        }
+        let next = pending.pop() catch { std.NotFound { .. } => return false }
+        current = repo.revision(RevisionSpecifier.id(next))?
+    }
+}
+
+@derive(Eq)
+pub enum RevisionSearch {
+    Number(u64)
+    Metadata { key: str, value: Option<str> }
+}
+
+/// Newest match along the current branch's first-parent history.
+pub fn Repository.find_revision(repo: Repository, query: RevisionSearch) -> Option<Revision> needs { Capi, Sys } fails { Error } {
+    let pump = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = RevisionFindArgs {}
+        match query {
+            .Number(n) => {
+                if n == 0 { fail invalid_arguments("revision number must be positive") }
+                args.number = n
+            }
+            .Metadata { key, value } => {
+                if key.is_empty() { fail invalid_arguments("empty metadata key") }
+                args.key = to_text(key)?
+                args.value = to_optional_text(value)?
+            }
+        }
+        let p = Pump.open_or_fail()?
+        Capi.revision_find_async(g, args, move p.callback())
+        move p
+    }
+    let events = Pump.collect(move pump) catch {
+        e => {
+            if e.code == -1 && e.message == "no revision found" { return .None }
+            fail e
+        }
+    }
+    for ev in events {
+        if ev.tag == LORE_EVENT_REVISION_FIND {
+            let .Some(id) = revision_id_from_slice(ev.data[0..32]) else { return .None }
+            return .Some(repo.revision(RevisionSpecifier.id(id))?)
+        }
+    }
+    fail internal_error("missing revision search result")
+}
+
+pub struct HistoryPage {
+    pub revisions: Vec<Revision>
+    pub next: Option<HistoryOptions>
+}
+
+/// The limit is the page size. Preserve date and branch-stop filters and pin the next start to the first unseen ID.
+pub fn Repository.history_page(repo: Repository, options: HistoryOptions = HistoryOptions {}) -> HistoryPage needs { Capi, Sys } fails { Error } {
+    read_page(repo, options) { _ => () }?
+}
+
+priv fn read_page(repo: Repository, options: HistoryOptions, log: LogEntry -> ()) -> HistoryPage needs { Capi, Sys } fails { Error } {
+    let size = options.limit ?? 50
+    if size == 0 || size == std.u32.MAX { fail invalid_arguments("history page size must be 1..4294967294") }
+    let request = options.clone()
+    request.limit = .Some(size + 1)
+    let revisions = repo.history_updates(request) { event =>
+        if event is .Log(entry) { log(entry) }
+    }?
+    let next: Option<HistoryOptions> = .None
+    if revisions.len() > size.to_u64() {
+        let extra = revisions.pop() catch { std.NotFound { .. } => fail internal_error("missing history cursor") }
+        request.limit = .Some(size)
+        request.from_revision = .Some(extra.id.to_hex())
+        request.branch = .None
+        next = .Some(move request)
+    }
+    HistoryPage { revisions: move revisions, next: move next }
+}
+
+@derive(Copy, Eq)
+pub struct HistoryProgress { pub revisions: u64 }
+
+/// Newest first, excluding base and including tip. Reject an unrelated base.
+pub fn Repository.history_between(repo: Repository, base: RevisionSpecifier, tip: RevisionSpecifier) -> Vec<Revision> needs { Capi, Sys } fails { Error } {
+    repo.history_between_with(base, tip) { _ => () }?
+}
+
+pub fn Repository.history_between_with(repo: Repository, base: RevisionSpecifier, tip: RevisionSpecifier, update: Update<HistoryProgress> -> ()) -> Vec<Revision> needs { Capi, Sys } fails { Error } {
+    let stop = repo.revision(base)?
+    let request = HistoryOptions { from_revision: .Some(tip.raw.clone()), limit: .Some(128) }
+    let result: Vec<Revision> = []
+    loop {
+        let page = read_page(repo, request) { entry => update(.Log(entry.clone())) }?
+        for rev in page.revisions {
+            if rev.id == stop.id { return result }
+            result.push(rev.clone())
+            update(.Progress(HistoryProgress { revisions: result.len() }))
+        }
+        let .Some(next) = page.next else { fail invalid_arguments("base is outside first-parent history") }
+        request = next
+    }
+}
