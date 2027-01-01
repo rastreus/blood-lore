@@ -1,6 +1,6 @@
 ---
 name: blood-lore
-description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
+description: Version large or binary assets in Blood projects using blood-lore (Lore 0.16.0 C API bindings). Use when a Blood project needs to create or open a Lore repository, compare revisions, page through history, create/switch/archive branches, merge branches and resolve conflicts, stage/commit/inspect game assets, bloodshot scene renders, or blood-sound audio revisions, push/clone/sync against a Lore server, record typed provenance and tagged file dependencies, handle PathIgnored or NothingStaged, or add the lore Git dependency and stage liblore.dylib.
 ---
 
 # Using `blood-lore`
@@ -17,7 +17,7 @@ Not affiliated with or endorsed by Epic Games.
 
 ## Add the dependency
 
-`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b.
+`COMMIT` is a full commit SHA from `rastreus/blood-lore` (`368bd7a023917d623a754e67dae7c08613e1563c` or later for Slice 1; `467fafb0527f2e43e0ec4e0526c405956d5d373d` or later for Slice 2 push/clone/sync). For revisions, diffs, branches, and merges, use a commit containing Slice 3b. For metadata and dependencies use `e8e92307fb076b3ef7ecde4046c1373739bc47eb` or later.
 
 ```sh
 blood pkg add github:rastreus/blood-lore@COMMIT --path lore --allow-ffi --allow-callback blood_lore_event
@@ -182,19 +182,35 @@ for file in changes {
 
 ### Provenance commits for generated assets
 
-Record outputs from `bloodshot` or `blood-sound` by writing bytes to the working tree, batch-staging them, and committing with a tool identity and structured provenance in the commit message:
+Stage the generated file, attach the record to both the file and the next revision, then connect it to its source. Here `scene` is a tracked repository-relative path. Pass the actual render settings as a string, for example a JSON object. Start with a clean staging area so the commit contains exactly the intended files.
 
 ```blood
-fn commit_render(repo: lore.Repository, rel_path: str, bytes: Vec<u8>, scene: str, seed: u64) -> lore.Revision needs {
+fn commit_render(repo: lore.Repository, rel_path: str, bytes: Vec<u8>, scene: str, seed: u64, settings: str) -> lore.Revision needs {
     std.sys.Fs, lore.Capi, lore.Sys
 } fails { lore.Error, std.sys.IoError } {
     std.sys.Fs.write("${repo.path}/$rel_path", bytes)?
-    let _ = repo.stage_with([rel_path.clone()], lore.StageOptions { scan: false, allow_ignored: false })?
-    repo.commit("render: scene=$scene seed=$seed output=$rel_path")?
+    let _ = repo.stage([rel_path.clone()])?
+    let record = Map.new<str, lore.MetadataValue>()
+    record.insert("scene", .String(scene.clone()))
+    record.insert("seed", .Number(seed))
+    record.insert("settings", .String(settings.clone()))
+    repo.set_file_metadata([rel_path.clone()], record)?
+    repo.add_file_dependencies(rel_path, [.{ path: scene.clone(), tags: ["scene"] }])?
+    repo.set_revision_metadata(record)?
+    repo.commit("Render $rel_path")?
 }
 ```
 
-> **Current limit:** Writing typed custom metadata (`lore_metadata_*`, Slice 4) and committing bytes directly in memory without touching a working tree (Slice 5 / Phase 2 provenance layer) are on the **roadmap** and not yet in the high-level Blood API.
+For a blood-sound export use `project` and `mix` strings and tag the source edges `project` and `stem`. For a BloodKit capture or game asset, include the shader and textures as separate dependencies. Each call can fail with `lore.Error`. Inspect staged state before retrying a partially completed export.
+
+| Task | Calls and defaults |
+| --- | --- |
+| Read or drop staged revision values | `repo.revision_metadata()?` shows the pending record once set. Use `repo.clear_revision_metadata()?` to discard it. For immutable history pass `.Some(lore.RevisionSpecifier.id(rev.id))` to `revision_metadata`. The next commit consumes the record. |
+| Inspect a file | `repo.file_metadata(path, "seed")?` returns `Option<lore.MetadataValue>`. `repo.file_metadata_list(path)?` returns a map. Both accept an optional revision last. `clear_file_metadata(path)` stages a full clear. Lore includes dependencies in the file map. |
+| Follow edges | `repo.file_dependencies([path.clone()], .{ recursive: true })?` returns entries with `root`, `path`, `depth` and `tags`. Direct depth is zero. Query direct edges for labels. Options also include `reverse`, `tags`, `depth_limit` and `revision`. Pass the same target shape to `remove_file_dependencies` as to `add_file_dependencies`. |
+| Manage server labels | `branch_metadata()` and `repository_metadata()` read maps. Use `set_branch_metadata(record)` or `set_repository_metadata(record)` online. `clear_branch_metadata(.Some(["mix"]))` and `clear_repository_metadata(.Some(["mix"]))` remove selected keys. Omitting keys clears all user keys. Branch methods accept an optional branch (current by default). Offline writes fail with `.NoRemote` (111). |
+
+Write `.String`, `.Number` (u64), `.Bool`, `.Hash` (32 bytes) or `.Context` (16 bytes). Reads also support `.Binary` and `.Address`. The text setters reject both with `.NotSupported` (9). Lore would interpret a binary input as a file path.
 
 ### Branches and merges (Slice 3b)
 
@@ -286,7 +302,6 @@ Do not document or call these as high-level `lore.*` functions yet:
 
 | Phase / Slice | Scope |
 | --- | --- |
-| Phase 1 Slice 4 | Writing typed metadata and dependencies (reading `Revision.metadata` works now) |
 | Phase 1 Slice 5 | Revision trees and direct content store access |
 | Phase 1 Slice 6 | Locks, notifications, authentication |
 | Phase 1 Slice 7 | Links, layers, shared-store management, background service, maintenance |

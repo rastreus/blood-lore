@@ -199,6 +199,40 @@ Verified on 2027-01-01 with Lore 0.16.0+3224 offline (`tests/integration/branche
 - **Offline `merge_into("main", ...)` while on `main`** returned `code -1 (Internal): Cannot merge a branch with itself`. Online `protect_branch` caused pushes to fail with `NotAuthorized` (code 17).
 - **`FILE_STAGE_FILE` text index**: resolving with `.Mine` or `.Theirs` emits `LORE_EVENT_FILE_STAGE_FILE` where text index `0` is `from_path` and index `1` is `path`; `collect_conflict_action_paths` reads index `1`.
 
-### Slice 4 handoff
+## Slice 4 metadata and dependencies
 
-Metadata and dependencies: writing/clearing typed metadata on revisions, files, and branches (and reading branch/file metadata), plus file dependency add/remove/list. Reading `Revision.metadata` already works. Note that Lore 0.16.0 treats branch metadata writes as server-side operations (`NoRemote` offline).
+The metadata design follows lore-swift’s `Repository+Metadata.swift`, `Repository+Revisions.swift`, `Repository+Branches.swift` and `Repository+Info.swift`. Dependency operations follow the three `lore_file_dependency_*_async` declarations in Lore 0.16.0 directly. All methods need `Capi` and `Sys` and fail with `lore.Error`. See the [render example](../skill/SKILL.md#provenance-commits-for-generated-assets).
+
+### Typed metadata
+
+Values use the same `Map<str, lore.MetadataValue>` as `Revision.metadata`. The map readers accept an optional final key and return a map even for one key. Use `.lookup(key)` for an optional value. Optional parameters below default to `.None`.
+
+| Repository methods | Semantics |
+| --- | --- |
+| `revision_metadata(revision, key)`, `set_revision_metadata(values)`, `clear_revision_metadata()` | Read by optional `RevisionSpecifier`. Writes and clears act on the next commit only. |
+| `file_metadata(path, key, revision)`, `file_metadata_list(path, revision)` | Return `Option<MetadataValue>` for one key or a map for the whole file. Omit the revision for the working state. |
+| `set_file_metadata(paths, values)`, `clear_file_metadata(path)` | Stage the same record on multiple paths or clear a single file’s metadata. Stage the files before attaching records. |
+| `branch_metadata(branch, key)`, `set_branch_metadata(values, branch)`, `clear_branch_metadata(keys, branch)` | Branch defaults to current. Use `.Some("main")` to name one explicitly. |
+| `repository_metadata(key)`, `set_repository_metadata(values)`, `clear_repository_metadata(keys)` | Like branch metadata, values are mutable on the server. For both scopes, omitted keys clear all user keys, `.Some(["seed"])` selects keys and `.Some([])` is a safe no-op. |
+
+The binding sorts keys and builds parallel text and format arrays. File writes repeat the entries for each path and pass a u32 count per path. Strings use the existing NUL-checked arena. Numbers are unsigned decimal, booleans are `true` or `false`, and fixed-size hashes and contexts use lowercase hexadecimal (32 and 16 bytes respectively). Readers handle all seven variants. As in Swift, the setters reject `.Binary` and `.Address` with `NotSupported` (9). The C header defines binary input here as a file path whose contents Lore stores by address. Raw bytes belong to the revision tree API.
+
+### File graph
+
+- `add_file_dependencies(path, dependencies, force)` and `remove_file_dependencies(path, dependencies)` take one source and a vector of `FileDependency { path, tags }` targets. Tags default to empty. A generated output points to its inputs. Add defaults to cycle checking. Pass `true` for force only to skip that check.
+- `file_dependencies(paths, options)` returns a flat vector of `DependencyEntry { root, path, tags, depth }`. Root identifies the query file, including during recursive traversal. `DependencyOptions` defaults to the working view, direct dependencies, no tag filter. Set `revision`, `recursive`, `reverse` (dependents), `tags` or `depth_limit` (zero means unlimited).
+- `receive` copies fixed strings and each nested tag string before returning to Lore. The tag array starts at byte 32 for add/remove entries and 16 for list entries. The reader groups entries between FILE and FILE_END and decodes depth at byte 32. No callback pointer is followed on the reader thread.
+
+### Verified Lore 0.16.0 behaviors (Slice 4)
+
+Verified 2027-01-01 with Blood 0.0.30, Lore 0.16.0+3224 and loopback loreserver 0.16.0. Both suites use [the same assertions](../tests/integration/metadata.blood).
+
+- Before staging custom revision values, the default read returned the current revision’s metadata. After setting values, it returned just the staged record. Clearing before the first commit left an empty map. Staging again for main@2 put all six keys on that revision and none on main@1 or main@3. Explicit reads by ID and key matched the commit result.
+- Two staged files received identical values. Clearing one left the other intact. A missing file key yielded `.None`. Adding dependencies introduced an extra `dependencies` key on the frame. Preserve that entry when comparing complete maps.
+- The staged frame initially pointed to both scene and paint. Removing the untagged shortcut left `frame.png → world.scene → paint.png`. The first edge’s input tags `["scene", "input"]` came back as `["input", "scene"]`. Direct queries reported depth 0 and the scene’s `texture` tag. The same paint target in a recursive frame query had depth 1 and **no tags**. Reverse lookup found the scene. Closing the cycle from paint to frame failed offline with code 3 (`InvalidArguments`), message `invalid arguments: node 1 -> 2 -> ... -> 1`.
+- Offline branch and repository reads returned built-in names. All four set/clear operations failed with `111 No remote configured` (`NoRemote`). An offline open of a configured clone also refused a branch write. The binding propagates Lore’s error and trace.
+- After pushing through main@3, a fresh clone matched the full main@2 revision map, the frame map including graph data, all typed values and both tagged edges. The writer set branch and repository values directly on the server after push. The clone read them, selectively cleared seed while keeping scene, then cleared all user keys. Another fresh clone confirmed scene was gone from both scopes.
+
+### Handoff
+
+Next implement Slice 5 revision trees and direct content store access. Start with handle lifetimes, per-entry results and stationary buffers through COMPLETE. Then cover Slice 6 locks, notifications and authentication, followed by Slice 7 links, layers, shared stores, service and maintenance. Phase 2 can reuse the typed records and graph for in-memory commits and higher-level provenance helpers.

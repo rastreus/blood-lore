@@ -17,7 +17,7 @@ Lore is the open source version control system from Epic Games, built for projec
 | Lore, repackaged for Blood | 0.16.0 | `lore/package.blood`, by SHA-256 |
 | Lore, as Epic Games publishes it | 0.16.0 | `fetch-lore.sh`, by SHA-256 |
 
-Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone and sync. Writing metadata and dependencies is [next](#plan).
+Working today: create, open, stage, commit, status, history, diffs, branches, merges, revert, cherry-pick, push, clone, sync, typed metadata and tagged file dependencies.
 
 For agents: read [AGENTS.md](AGENTS.md) before working in this repository, or point consumer agents at [skill/SKILL.md](skill/SKILL.md) to use `blood-lore` in another Blood project.
 
@@ -28,7 +28,7 @@ You need an Apple silicon Mac with macOS 15 or later, Xcode Command Line Tools a
 Add the package, pinned to this commit or a later one:
 
 ```sh
-blood pkg add github:rastreus/blood-lore@7334590828285e321e06a605de595c0ffe34315e --path lore --allow-ffi --allow-callback blood_lore_event
+blood pkg add github:rastreus/blood-lore@e8e92307fb076b3ef7ecde4046c1373739bc47eb --path lore --allow-ffi --allow-callback blood_lore_event
 ```
 
 `--allow-ffi` lets the package call C. `blood_lore_event` is the one function Lore calls back, and Blood won't lock the package until you approve it. Add `caps: [.Fs, .Stdio]` to `package.blood` for this `main.blood`:
@@ -112,12 +112,18 @@ if !synced.server_answered { std.sys.Stdio.eprintln("No server. Using local hist
 
 An online `sync` succeeds even when the server can't be reached, so check `server_answered`. Push and clone fail with `Disconnected` instead.
 
+### Record how an asset was made
+
+The [worked render example](skill/SKILL.md#provenance-commits-for-generated-assets) stages a frame, writes a typed record with `set_file_metadata` and `set_revision_metadata`, and calls `add_file_dependencies` to link the frame to its scene. The next commit consumes the revision record. Pass a revision ID when reading back an older render.
+
+Use `file_dependencies` with `reverse: true` to find the assets affected by a changed input. Direct edges carry tags. Branch and repository labels live on the server, so offline edits to those labels fail with `NoRemote` (111). See [Slice 4](docs/PHASE1.md#slice-4-metadata-and-dependencies) for the full API and verified behavior.
+
 ## Made for media
 
 Blood programs already make pictures, music and games. Lore stores big files in chunks and reuses the ones it has, so keeping every version is practical.
 
-- **[bloodshot](https://github.com/anomalyco/bloodshot) scenes.** Commit a scene, its textures and its rendered frames as one revision, with the seed in the message. Each frame then leads back to what made it.
-- **[blood-sound](https://github.com/anomalyco/blood-sound) music.** Keep the source, stems and mix together, and use `file_history` to find an earlier take.
+- **[bloodshot](https://github.com/anomalyco/bloodshot) scenes.** Commit a scene, its textures and its rendered frames as one revision, with a numeric seed and the render settings on each frame. Each frame then leads back to what made it.
+- **[blood-sound](https://github.com/anomalyco/blood-sound) music.** Store the project and mix names on an export, link it to its stems, and use `file_history` to find an earlier take.
 - **Games.** Textures, meshes, levels and audio are the work Lore was built for. Branch a level, preview the conflicts, and pick a side for files no one can merge by hand.
 - **[BloodKit](https://github.com/rastreus/bloodkit) creations.** Version the textures, masks and captures in the same revision as the code that draws them direct to Metal.
 
@@ -158,8 +164,8 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
    1. **Done:** errors, create, stage, commit and status
    2. **Done:** push, clone and sync, with progress and logs
    3. **Done:** revisions, history, diffs, branches and merges
-   4. **Next:** metadata and dependencies
-   5. revision trees and the content store
+   4. **Done:** metadata and dependencies
+   5. **Next:** revision trees and the content store
    6. locks, notifications and authentication
    7. links, layers, shared stores, the background service and maintenance
 2. **Provenance and in-memory commits.** Record how a file was made, and commit bytes that never touch a working tree.
@@ -169,7 +175,7 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
 
 To **Mattt**, whose [post announcing lore-swift](https://x.com/mattt/status/2116159688052208052) on 30 October 2026 started this project. He was making a videogame with his kids and hit the limits of Git LFS. In his trial, about 1,300 files totaling 395 MB took 4.8 MiB in a Lore store, against 375 MiB for `.git` with LFS. Five small edits to a 32 MB WAV grew the Lore server by 1.9 MiB, against 155 MiB for LFS. The post made Russell consider Lore, and then Lore with Blood.
 
-It also made the case for Lore's provenance: files, revisions and branches can carry typed metadata in immutable history, and files can declare tagged dependencies on each other.
+It also made the case for Lore's provenance: files and revisions can carry typed metadata in immutable history, and files can declare tagged dependencies on each other.
 
 To **[lore-swift](https://github.com/mattt/lore-swift)**, the elder sibling and the model for this port. It covers nearly all of Lore's C API. If you write Swift, use it.
 
