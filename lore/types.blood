@@ -1,0 +1,207 @@
+/// Domain types for the core Lore API.
+namespace lore
+
+/// Where a newly created repository keeps its content store.
+@derive(Eq)
+pub enum StoreLocation {
+    /// Inherit Lore's global shared-store setting.
+    Automatic,
+    /// Store content inside the repository's own `.lore` directory.
+    Local,
+    /// Use a shared store under the given directory, or Lore's default when `.None`.
+    Shared(Option<str>),
+}
+
+/// The change applied to a tracked file.
+@derive(Eq, Copy)
+pub enum FileAction {
+    Keep,
+    Add,
+    Delete,
+    Move,
+    Copy,
+    Other { code: u32 },
+}
+
+pub fn FileAction.from_raw(raw: u32) -> FileAction {
+    match raw {
+        LORE_FILE_ACTION_KEEP => .Keep
+        LORE_FILE_ACTION_ADD => .Add
+        LORE_FILE_ACTION_DELETE => .Delete
+        LORE_FILE_ACTION_MOVE => .Move
+        LORE_FILE_ACTION_COPY => .Copy
+        other => .Other { code: other }
+    }
+}
+
+impl std.Show for FileAction {
+    fn show(a: FileAction, mut s: str) {
+        match a {
+            .Keep => s.push("keep")
+            .Add => s.push("add")
+            .Delete => s.push("delete")
+            .Move => s.push("move")
+            .Copy => s.push("copy")
+            .Other { code } => s.push("action $code")
+        }
+    }
+}
+
+/// The kind of a node tracked in a Lore repository tree.
+@derive(Eq, Copy, Show)
+pub enum NodeKind {
+    Directory,
+    File,
+    Link,
+}
+
+pub fn NodeKind.from_raw(raw: u32) -> Option<NodeKind> {
+    match raw {
+        LORE_NODE_TYPE_DIRECTORY => .Some(.Directory)
+        LORE_NODE_TYPE_FILE => .Some(.File)
+        LORE_NODE_TYPE_LINK => .Some(.Link)
+        _ => .None
+    }
+}
+
+/// How a merge conflict on a file was resolved.
+@derive(Eq, Copy, Show)
+pub enum MergeSide {
+    Merged,
+    Mine,
+    Theirs,
+}
+
+/// A file change reported by stage or unstage operations.
+@derive(Eq)
+pub struct FileChange {
+    pub path: str
+    pub previous_path: Option<str> = .None
+    pub action: FileAction
+    pub kind: Option<NodeKind> = .None
+}
+
+/// Per-call options for staging files.
+@derive(Copy, Eq)
+pub struct StageOptions {
+    /// Whether to scan directories in `paths` for unrecorded changes.
+    pub scan: bool = true
+    /// When `false` (the default), any `LORE_EVENT_PATH_IGNORE` event fails with `Error.Kind.PathIgnored`.
+    /// When `true`, ignored paths are returned in `StageResult.ignored` instead of failing.
+    pub allow_ignored: bool = false
+}
+
+/// The result of `Repository.stage_with`.
+@derive(Eq)
+pub struct StageResult {
+    pub staged: Vec<FileChange>
+    pub ignored: Vec<str>
+}
+
+/// Status of a single file in a repository's working directory.
+@derive(Eq)
+pub struct FileStatus {
+    pub path: str
+    pub previous_path: Option<str>
+    pub size: u64
+    pub action: FileAction
+    pub kind: Option<NodeKind>
+    pub staged: bool
+    pub dirty: bool
+    pub merged: bool
+    pub conflicted: bool
+    pub conflict_resolution: Option<MergeSide>
+}
+
+/// Per-call options for querying repository status.
+@derive(Eq)
+pub struct StatusOptions {
+    /// Paths relative to the repository directory; empty checks all paths.
+    pub paths: Vec<str> = []
+    /// Compare files on disk against the current revision.
+    pub scan: bool = true
+    /// Include total tree file and directory counts.
+    pub count: bool = true
+}
+
+/// Snapshot of a repository's state and pending file changes.
+@derive(Eq)
+pub struct Status {
+    pub repository_id: Option<RepositoryId>
+    pub branch: str
+    pub branch_id: Option<BranchId>
+    pub revision: Option<RevisionId>
+    pub revision_number: u64
+    pub remote_revision: Option<RevisionId>
+    pub local_ahead: bool
+    pub remote_ahead: bool
+    pub remote_available: bool
+    pub tree_directories: u64
+    pub tree_files: u64
+    pub files: Vec<FileStatus>
+}
+
+pub fn Status.empty() -> Status {
+    Status {
+        repository_id: .None
+        branch: ""
+        branch_id: .None
+        revision: .None
+        revision_number: 0
+        remote_revision: .None
+        local_ahead: false
+        remote_ahead: false
+        remote_available: false
+        tree_directories: 0
+        tree_files: 0
+        files: []
+    }
+}
+
+/// A revision on a branch with its metadata.
+@derive(Eq)
+pub struct Revision {
+    pub id: RevisionId
+    pub number: u64
+    pub parents: Vec<RevisionId>
+    pub branch_id: Option<BranchId>
+    pub metadata: Map<str, MetadataValue>
+}
+
+pub fn Revision.message(r: Revision) -> Option<str> {
+    match r.metadata.get_view("message") {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+pub fn Revision.timestamp_ms(r: Revision) -> Option<u64> {
+    match r.metadata.get_view("timestamp") {
+        .Some(v) => v.as_u64()
+        .None => .None
+    }
+}
+
+pub fn Revision.creator(r: Revision) -> Option<str> {
+    match r.metadata.get_view("created-by") {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+pub fn Revision.committer(r: Revision) -> Option<str> {
+    match r.metadata.get_view("committed-by") {
+        .Some(v) => v.as_str()
+        .None => .None
+    }
+}
+
+/// Per-call options for querying revision history.
+@derive(Eq)
+pub struct HistoryOptions {
+    pub from_revision: Option<str> = .None
+    pub branch: Option<str> = .None
+    pub since_ms: Option<u64> = .None
+    pub limit: Option<u32> = .None
+    pub only_branch: bool = false
+}

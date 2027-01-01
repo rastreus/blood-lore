@@ -1,0 +1,33 @@
+/// Process-wide Lore library metadata and shutdown.
+namespace lore
+
+/// The interface version of the `lore.h` header these bindings were generated from.
+pub const INTERFACE_VERSION: str = LORE_INTERFACE_VERSION
+
+/// Combined layer providing both generated Lore C symbols and the binding's system helpers.
+pub layer Live = { Capi, Sys }
+
+/// Returns the version string of the loaded Lore library (for example `0.16.0+3224`).
+pub fn version() -> str needs { Capi } fails { Error } {
+    Capi.version().to_str() catch {
+        std.Malformed { at } => fail internal_error("lore_version returned invalid UTF-8 at byte $at")
+    }
+}
+
+/// Returns Lore's per-user data directory (derived from `HOME`).
+pub fn user_directory() -> str needs { Capi } fails { Error } {
+    Capi.user_directory().to_str() catch {
+        std.Malformed { at } => fail internal_error("lore_user_directory returned invalid UTF-8 at byte $at")
+    }
+}
+
+/// Shuts down Lore's worker threads and releases library resources.
+///
+/// Call at most once after every Lore call has finished. Subsequent calls fail with
+/// `Error.Kind.ShutDown`.
+pub fn shutdown() needs { Capi } fails { Error } {
+    let status = Capi.shutdown()
+    if status != 0 {
+        fail Error.from_code(status, "lore_shutdown failed")
+    }
+}

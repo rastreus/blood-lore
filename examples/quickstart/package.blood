@@ -1,0 +1,7 @@
+/// Demonstrates the Phase 1 core Lore API end-to-end without touching raw C structs.
+Package {
+    name: "quickstart"
+    entry: "quickstart.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep { name: "lore", allow_ffi: true, caps: [] }]
+}

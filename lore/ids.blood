@@ -1,0 +1,243 @@
+/// Identifiers and typed metadata values used by Lore.
+namespace lore
+
+priv fn is_all_zero(bytes: [u8]) -> bool {
+    for b in bytes {
+        if b != 0 { return false }
+    }
+    true
+}
+
+priv fn copy_16(bytes: [u8]) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        out[i] = bytes[i]
+    }
+    out
+}
+
+priv fn copy_32(bytes: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        out[i] = bytes[i]
+    }
+    out
+}
+
+priv fn decode_hex_fixed(hex: str, expected_bytes: u64, label: str) -> Vec<u8> fails { Error } {
+    let bytes = std.enc.hex_decode_vec(hex) catch {
+        std.Malformed { .. } => fail invalid_arguments("invalid hexadecimal $label: $hex")
+    }
+    if bytes.len() != expected_bytes {
+        fail invalid_arguments("expected $expected_bytes bytes for $label, got ${bytes.len()}")
+    }
+    bytes
+}
+
+priv fn push_hex_bytes(mut s: str, bytes: [u8]) {
+    for b in bytes {
+        let hi = std.enc.hex_digit_lower((b >> 4).to_u64())
+        let lo = std.enc.hex_digit_lower((b & 15).to_u64())
+        let pair: [u8; 2] = [hi, lo]
+        let txt = std.text.from_utf8_slice(pair) ?? ""
+        s.push(txt)
+    }
+}
+
+priv fn hex_bytes(bytes: [u8]) -> str {
+    let s = ""
+    push_hex_bytes(mut s, bytes)
+    s
+}
+
+/// A 256-bit hash identifying a revision.
+@derive(Copy, Eq, std.Hash)
+pub struct RevisionId {
+    priv raw: [u8; 32]
+}
+
+pub fn RevisionId.from_bytes(bytes: [u8]) -> RevisionId fails { Error } {
+    if bytes.len() != 32 {
+        fail invalid_arguments("revision id must be 32 bytes, got ${bytes.len()}")
+    }
+    RevisionId { raw: copy_32(bytes) }
+}
+
+pub fn RevisionId.from_hex(hex: str) -> RevisionId fails { Error } {
+    let bytes = decode_hex_fixed(hex, 32, "revision id")?
+    RevisionId.from_bytes(bytes)?
+}
+
+pub fn RevisionId.bytes(id: RevisionId) -> [u8; 32] {
+    id.raw
+}
+
+pub fn RevisionId.to_hex(id: RevisionId) -> str {
+    hex_bytes(id.raw)
+}
+
+/// Returns `.None` for the all-zero hash Lore uses to mean "no revision".
+priv fn revision_id_from_slice(bytes: [u8]) -> Option<RevisionId> {
+    if bytes.len() != 32 || is_all_zero(bytes) {
+        return .None
+    }
+    .Some(RevisionId { raw: copy_32(bytes) })
+}
+
+impl std.Show for RevisionId {
+    fn show(id: RevisionId, mut s: str) {
+        push_hex_bytes(mut s, id.raw)
+    }
+}
+
+/// A 128-bit identifier for a branch.
+@derive(Copy, Eq, std.Hash)
+pub struct BranchId {
+    priv raw: [u8; 16]
+}
+
+pub fn BranchId.from_bytes(bytes: [u8]) -> BranchId fails { Error } {
+    if bytes.len() != 16 {
+        fail invalid_arguments("branch id must be 16 bytes, got ${bytes.len()}")
+    }
+    BranchId { raw: copy_16(bytes) }
+}
+
+pub fn BranchId.from_hex(hex: str) -> BranchId fails { Error } {
+    let bytes = decode_hex_fixed(hex, 16, "branch id")?
+    BranchId.from_bytes(bytes)?
+}
+
+pub fn BranchId.bytes(id: BranchId) -> [u8; 16] {
+    id.raw
+}
+
+pub fn BranchId.to_hex(id: BranchId) -> str {
+    hex_bytes(id.raw)
+}
+
+priv fn branch_id_from_slice(bytes: [u8]) -> Option<BranchId> {
+    if bytes.len() != 16 || is_all_zero(bytes) {
+        return .None
+    }
+    .Some(BranchId { raw: copy_16(bytes) })
+}
+
+impl std.Show for BranchId {
+    fn show(id: BranchId, mut s: str) {
+        push_hex_bytes(mut s, id.raw)
+    }
+}
+
+/// A 128-bit identifier for a repository.
+@derive(Copy, Eq, std.Hash)
+pub struct RepositoryId {
+    priv raw: [u8; 16]
+}
+
+pub fn RepositoryId.from_bytes(bytes: [u8]) -> RepositoryId fails { Error } {
+    if bytes.len() != 16 {
+        fail invalid_arguments("repository id must be 16 bytes, got ${bytes.len()}")
+    }
+    RepositoryId { raw: copy_16(bytes) }
+}
+
+pub fn RepositoryId.from_hex(hex: str) -> RepositoryId fails { Error } {
+    let bytes = decode_hex_fixed(hex, 16, "repository id")?
+    RepositoryId.from_bytes(bytes)?
+}
+
+pub fn RepositoryId.bytes(id: RepositoryId) -> [u8; 16] {
+    id.raw
+}
+
+pub fn RepositoryId.to_hex(id: RepositoryId) -> str {
+    hex_bytes(id.raw)
+}
+
+priv fn repo_id_from_slice(bytes: [u8]) -> Option<RepositoryId> {
+    if bytes.len() != 16 || is_all_zero(bytes) {
+        return .None
+    }
+    .Some(RepositoryId { raw: copy_16(bytes) })
+}
+
+impl std.Show for RepositoryId {
+    fn show(id: RepositoryId, mut s: str) {
+        push_hex_bytes(mut s, id.raw)
+    }
+}
+
+/// A content address in Lore's store: a 256-bit hash and a 128-bit context.
+@derive(Copy, Eq, std.Hash)
+pub struct ContentAddress {
+    pub hash: [u8; 32]
+    pub context: [u8; 16]
+}
+
+pub fn ContentAddress.from_bytes(hash: [u8], context: [u8]) -> ContentAddress fails { Error } {
+    if hash.len() != 32 {
+        fail invalid_arguments("content address hash must be 32 bytes, got ${hash.len()}")
+    }
+    if context.len() != 16 {
+        fail invalid_arguments("content address context must be 16 bytes, got ${context.len()}")
+    }
+    ContentAddress { hash: copy_32(hash), context: copy_16(context) }
+}
+
+pub fn ContentAddress.from_hex(text: str) -> ContentAddress fails { Error } {
+    let parts = text.split("-")
+    if parts.len() != 2 {
+        fail invalid_arguments("content address must have the form <hash>-<context>, got: $text")
+    }
+    let hash = decode_hex_fixed(parts[0], 32, "content address hash")?
+    let context = decode_hex_fixed(parts[1], 16, "content address context")?
+    ContentAddress.from_bytes(hash, context)?
+}
+
+pub fn ContentAddress.to_hex(addr: ContentAddress) -> str {
+    let h = hex_bytes(addr.hash)
+    let c = hex_bytes(addr.context)
+    "$h-$c"
+}
+
+impl std.Show for ContentAddress {
+    fn show(addr: ContentAddress, mut s: str) {
+        push_hex_bytes(mut s, addr.hash)
+        s.push("-")
+        push_hex_bytes(mut s, addr.context)
+    }
+}
+
+/// A typed metadata value attached to a revision, file, branch, or repository.
+@derive(Eq)
+pub enum MetadataValue {
+    String(str),
+    Number(u64),
+    Bool(bool),
+    Binary(Vec<u8>),
+    Hash([u8; 32]),
+    Context([u8; 16]),
+    Address(ContentAddress),
+}
+
+pub fn MetadataValue.as_str(v: MetadataValue) -> Option<str> {
+    match v {
+        .String(s) => .Some(s.clone())
+        _ => .None
+    }
+}
+
+pub fn MetadataValue.as_u64(v: MetadataValue) -> Option<u64> {
+    match v {
+        .Number(n) => .Some(n)
+        _ => .None
+    }
+}
+
+pub fn MetadataValue.as_bool(v: MetadataValue) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b)
+        _ => .None
+    }
+}

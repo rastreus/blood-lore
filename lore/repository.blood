@@ -1,0 +1,297 @@
+/// Local, offline-first Lore repository handle and core operations.
+namespace lore
+
+/// Shared options applied to every operation on a `Repository`.
+@derive(Eq)
+pub struct Repository.Config {
+    /// Identity recorded on commits (for example an email address).
+    pub identity: Option<str> = .None
+    /// When `true` (the default), operations never contact a server.
+    pub offline: bool = true
+    /// Optional cap on parallel storage connections (`0` uses Lore's default when `.None`).
+    pub max_connections: Option<u32> = .None
+}
+
+/// Options for `Repository.create`.
+@derive(Eq)
+pub struct Repository.CreateOptions {
+    /// Offline repository name, or remote repository URL when `config.offline` is `false`.
+    pub name: str = ""
+    /// Optional repository description.
+    pub description: Option<str> = .None
+    /// Content store location (defaults to the repository's own `.lore` directory).
+    pub store: StoreLocation = .Local
+    /// Repository configuration (defaults to offline).
+    pub config: Repository.Config = Repository.Config {}
+}
+
+/// A local Lore repository handle.
+///
+/// `path` is always absolute and normalized, and every call pins both `repository_path` and
+/// `working_directory` to `path` so relative paths can never silently miss.
+@derive(Eq)
+pub struct Repository {
+    pub path: str
+    pub id: RepositoryId
+    pub config: Repository.Config
+}
+
+/// Creates a new Lore repository at `path`.
+pub fn Repository.create(path: str, options: Repository.CreateOptions = Repository.CreateOptions {}) -> Repository needs { Capi, Sys } fails { Error } {
+    let abs = absolute_path(path)?
+    let store_mode: u32 = match options.store {
+        .Automatic => LORE_SHARED_STORE_MODE_INHERIT
+        .Local => LORE_SHARED_STORE_MODE_DISABLED
+        .Shared(_) => LORE_SHARED_STORE_MODE_ENABLED
+    }
+    let store_path: Option<str> = match options.store {
+        .Shared(p) => match p {
+            .Some(dir) => .Some(absolute_path(dir)?)
+            .None => .None
+        }
+        _ => .None
+    }
+
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(abs, options.config)?
+        let args = CreateArgs {
+            repository_url: to_text(options.name)?
+            description: to_optional_text(options.description)?
+            use_shared_store: store_mode
+            shared_store_path: to_optional_text(store_path)?
+            ..CreateArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_create_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+
+    let id: Option<RepositoryId> = .None
+    for ev in events {
+        if ev.tag == LORE_EVENT_REPOSITORY_CREATE {
+            if decode_create_id(ev) is .Some(rid) {
+                id = .Some(rid)
+            }
+        }
+    }
+    let repo_id = match id {
+        .Some(rid) => rid
+        .None => fail internal_error("repository create did not report a repository id")
+    }
+    Repository { path: abs, id: repo_id, config: options.config.clone() }
+}
+
+/// Opens an existing local Lore repository at `path`, verifying it exists via an offline status
+/// read and caching its `RepositoryId`.
+pub fn Repository.open(path: str, config: Repository.Config = Repository.Config {}) -> Repository needs { Capi, Sys } fails { Error } {
+    let abs = absolute_path(path)?
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(abs, config, true)?
+        let args = StatusArgs { revision_only: 1, ..StatusArgs {} }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_status_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let status = Status.empty()
+    for ev in events {
+        if ev.tag == LORE_EVENT_REPOSITORY_STATUS_REVISION {
+            decode_status_revision(ev, mut status)
+        }
+    }
+    let repo_id = match status.repository_id {
+        .Some(rid) => rid
+        .None => fail internal_error("repository status did not report a repository id")
+    }
+    Repository { path: abs, id: repo_id, config: config.clone() }
+}
+
+/// Stages `paths` (relative to `repo.path`) for the next commit.
+///
+/// Rejects an empty `paths` list with `Error.Kind.InvalidArguments`. Fails with
+/// `Error.Kind.PathIgnored` if Lore ignores any requested path (including missing paths).
+pub fn Repository.stage(repo: Repository, paths: Vec<str>) -> Vec<FileChange> needs { Capi, Sys } fails { Error } {
+    let result = Repository.stage_with(repo, paths, StageOptions {})?
+    result.staged
+}
+
+/// Stages `paths` with explicit options.
+///
+/// When `options.allow_ignored` is `false` (default), any `LORE_EVENT_PATH_IGNORE` fails with
+/// `Error.Kind.PathIgnored`. When `true`, ignored paths are returned in `StageResult.ignored`.
+pub fn Repository.stage_with(repo: Repository, paths: Vec<str>, options: StageOptions) -> StageResult needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() {
+        fail invalid_arguments("stage requires at least one path")
+    }
+    let scan_flag: u8 = if options.scan { 1 } else { 0 }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let args = StageArgs {
+            paths: text_array_as_texts(arr)
+            scan: scan_flag
+            ..StageArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.file_stage_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+
+    let staged: Vec<FileChange> = []
+    let ignored: Vec<str> = []
+    for ev in events {
+        if ev.tag == LORE_EVENT_FILE_STAGE_FILE {
+            if decode_stage_file(ev) is .Some(change) {
+                staged.push(move change)
+            }
+        } else if ev.tag == LORE_EVENT_PATH_IGNORE {
+            if decode_path_ignore(ev) is .Some(p) {
+                ignored.push(p)
+            }
+        }
+    }
+
+    if !ignored.is_empty() && !options.allow_ignored {
+        fail path_ignored_error(ignored)
+    }
+    StageResult { staged, ignored }
+}
+
+/// Stages the move of a tracked file that has already been moved in the working directory.
+pub fn Repository.stage_move(repo: Repository, from: str, to: str) needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = FileStageMoveArgs {
+            from_path: to_text(from)?
+            to_path: to_text(to)?
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.file_stage_move_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let ignored: Vec<str> = []
+    for ev in events {
+        if ev.tag == LORE_EVENT_PATH_IGNORE {
+            if decode_path_ignore(ev) is .Some(p) {
+                ignored.push(p)
+            }
+        }
+    }
+    if !ignored.is_empty() {
+        fail path_ignored_error(ignored)
+    }
+}
+
+/// Removes `paths` from the staging area without modifying files in the working directory.
+pub fn Repository.unstage(repo: Repository, paths: Vec<str>) -> Vec<FileChange> needs { Capi, Sys } fails { Error } {
+    if paths.is_empty() {
+        fail invalid_arguments("unstage requires at least one path")
+    }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(paths)?
+        defer text_array_release(move arr)
+        let args = FileUnstageArgs { paths: text_array_as_texts(arr) }
+        let pump = Pump.open_or_fail()?
+        Capi.file_unstage_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    let unstaged: Vec<FileChange> = []
+    for ev in events {
+        if ev.tag == LORE_EVENT_FILE_UNSTAGE_FILE {
+            if decode_unstage_file(ev) is .Some(change) {
+                unstaged.push(move change)
+            }
+        }
+    }
+    unstaged
+}
+
+/// Commits all staged changes on the current branch with `message`.
+pub fn Repository.commit(repo: Repository, message: str) -> Revision needs { Capi, Sys } fails { Error } {
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = CommitArgs {
+            message: to_text(message)?
+            ..CommitArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_commit_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    match assemble_commit_revision(events, repo.id) {
+        .Some(rev) => rev
+        .None => fail internal_error("commit did not report a revision")
+    }
+}
+
+/// Reports the status of the repository's working directory and tree counts.
+pub fn Repository.status(repo: Repository) -> Status needs { Capi, Sys } fails { Error } {
+    Repository.status_with(repo, StatusOptions {})?
+}
+
+/// Reports repository status with explicit options.
+pub fn Repository.status_with(repo: Repository, options: StatusOptions) -> Status needs { Capi, Sys } fails { Error } {
+    let scan_flag: u8 = if options.scan { 1 } else { 0 }
+    let count_flag: u8 = if options.count { 1 } else { 0 }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let arr = text_array_from_vec(options.paths)?
+        defer text_array_release(move arr)
+        let args = StatusArgs {
+            staged: 1
+            scan: scan_flag
+            count: count_flag
+            paths: text_array_as_texts(arr)
+            ..StatusArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.repository_status_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+
+    let status = Status.empty()
+    for ev in events {
+        if ev.tag == LORE_EVENT_REPOSITORY_STATUS_REVISION {
+            decode_status_revision(ev, mut status)
+        } else if ev.tag == LORE_EVENT_REPOSITORY_STATUS_COUNT {
+            decode_status_count(ev, mut status)
+        } else if ev.tag == LORE_EVENT_REPOSITORY_STATUS_FILE {
+            if decode_status_file(ev) is .Some(file) {
+                status.files.push(move file)
+            }
+        }
+    }
+    status
+}
+
+/// Lists revisions on the current branch, newest first.
+pub fn Repository.history(repo: Repository, limit: Option<u32> = .None) -> Vec<Revision> needs { Capi, Sys } fails { Error } {
+    Repository.history_with(repo, HistoryOptions { limit, ..HistoryOptions {} })?
+}
+
+/// Lists revisions with explicit options. Rejects `limit == .Some(0)` because Lore treats 0 as unbounded.
+pub fn Repository.history_with(repo: Repository, options: HistoryOptions) -> Vec<Revision> needs { Capi, Sys } fails { Error } {
+    let length: u32 = match options.limit {
+        .Some(0) => fail invalid_arguments("history limit must be at least 1")
+        .Some(n) => n
+        .None => 0
+    }
+    let date: u64 = options.since_ms ?? 0
+    let only_branch_flag: u8 = if options.only_branch { 1 } else { 0 }
+    let events = provide { std.mem.Arena } {
+        let g = build_globals(repo.path, repo.config)?
+        let args = HistoryArgs {
+            revision: to_optional_text(options.from_revision)?
+            branch: to_optional_text(options.branch)?
+            date
+            length
+            only_branch: only_branch_flag
+            ..HistoryArgs {}
+        }
+        let pump = Pump.open_or_fail()?
+        Capi.revision_history_async(g, args, move pump.callback())
+        Pump.collect(move pump)?
+    }
+    assemble_history(events)
+}

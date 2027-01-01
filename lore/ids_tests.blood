@@ -1,0 +1,58 @@
+namespace lore
+
+test "RevisionId round-trips bytes and lowercase or uppercase hex" {
+    let hex_lo = "2302f7780a395df6e29d4e62ea7c3f8e95fcaa364d4e4573605efb330a317823"
+    let hex_hi = "2302F7780A395DF6E29D4E62EA7C3F8E95FCAA364D4E4573605EFB330A317823"
+    let a = RevisionId.from_hex(hex_lo)?
+    let b = RevisionId.from_hex(hex_hi)?
+    assert a == b
+    assert a.to_hex() == hex_lo
+    assert std.text.show(a) == hex_lo
+    let raw = a.bytes()
+    let c = RevisionId.from_bytes(raw)?
+    assert c == a
+}
+
+test "RevisionId rejects wrong length, bad hex, and treats zero slice as None" {
+    let short: Option<Error> = try { let _ = RevisionId.from_bytes([1, 2, 3])?; .None } catch { e => .Some(e) }
+    assert short is .Some(e) && e.kind == .InvalidArguments
+
+    let bad_hex: Option<Error> = try { let _ = RevisionId.from_hex("zz")?; .None } catch { e => .Some(e) }
+    assert bad_hex is .Some(e) && e.kind == .InvalidArguments
+
+    let wrong_hex_len: Option<Error> = try { let _ = RevisionId.from_hex("01a2d271ebfa77738436f8cee4e986cd")?; .None } catch { e => .Some(e) }
+    assert wrong_hex_len is .Some(e) && e.kind == .InvalidArguments
+
+    let zeros: [u8; 32] = [0; 32]
+    assert revision_id_from_slice(zeros) is .None
+}
+
+test "BranchId and RepositoryId round-trip hex and treat zero slice as None" {
+    let hex = "01a2d271ebfa77738436f8cee4e986cd"
+    let bid = BranchId.from_hex(hex)?
+    assert bid.to_hex() == hex
+    assert std.text.show(bid) == hex
+    assert BranchId.from_bytes(bid.bytes())? == bid
+
+    let rid = RepositoryId.from_hex(hex)?
+    assert rid.to_hex() == hex
+    assert std.text.show(rid) == hex
+    assert RepositoryId.from_bytes(rid.bytes())? == rid
+
+    let zeros: [u8; 16] = [0; 16]
+    assert branch_id_from_slice(zeros) is .None
+    assert repo_id_from_slice(zeros) is .None
+}
+
+test "ContentAddress round-trips hash-context hex and rejects bad format" {
+    let h = "2302f7780a395df6e29d4e62ea7c3f8e95fcaa364d4e4573605efb330a317823"
+    let c = "01a2d271ebfa77738436f8cee4e986cd"
+    let full = "$h-$c"
+    let addr = ContentAddress.from_hex(full)?
+    assert addr.to_hex() == full
+    assert std.text.show(addr) == full
+    assert ContentAddress.from_bytes(addr.hash, addr.context)? == addr
+
+    let bad: Option<Error> = try { let _ = ContentAddress.from_hex(h)?; .None } catch { e => .Some(e) }
+    assert bad is .Some(e) && e.kind == .InvalidArguments
+}

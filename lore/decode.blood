@@ -1,0 +1,236 @@
+/// Pure decoders from copied `lore.Event` payloads into domain values.
+///
+/// All byte offsets match `lore/capi.blood` and are verified by `lore/capi_tests.blood`.
+namespace lore
+
+priv fn non_empty(s: str) -> Option<str> {
+    if s.is_empty() { .None } else { .Some(s.clone()) }
+}
+
+priv fn event_text(event: Event, idx: u64) -> str {
+    if idx < event.texts.len() { event.texts[idx].clone() } else { "" }
+}
+
+priv fn decode_metadata(event: Event) -> Option<(str, MetadataValue)> {
+    if event.tag != LORE_EVENT_METADATA || event.data.len() < 72 {
+        return .None
+    }
+    let key = event_text(event, 0)
+    let value_tag = std.bytes.load_u32_le(event.data, 16)
+    let value: MetadataValue = match value_tag {
+        LORE_METADATA_TYPE_STRING => .String(event_text(event, 1))
+        LORE_METADATA_TYPE_NUMERIC => .Number(std.bytes.load_u64_le(event.data, 24))
+        LORE_METADATA_TYPE_BOOLEAN => .Bool(event.data[24] != 0)
+        LORE_METADATA_TYPE_BINARY => {
+            let bytes = if event.blobs.len() > 0 { event.blobs[0].clone() } else { [] }
+            .Binary(move bytes)
+        }
+        LORE_METADATA_TYPE_HASH => .Hash(copy_32(event.data[24..56]))
+        LORE_METADATA_TYPE_CONTEXT => .Context(copy_16(event.data[24..40]))
+        LORE_METADATA_TYPE_ADDRESS => .Address(ContentAddress {
+            hash: copy_32(event.data[24..56])
+            context: copy_16(event.data[56..72])
+        })
+        _ => return .None
+    }
+    .Some((key, move value))
+}
+
+priv fn decode_create_id(event: Event) -> Option<RepositoryId> {
+    if event.tag != LORE_EVENT_REPOSITORY_CREATE || event.data.len() < 48 {
+        return .None
+    }
+    repo_id_from_slice(event.data[0..16])
+}
+
+priv fn decode_stage_file(event: Event) -> Option<FileChange> {
+    if event.tag != LORE_EVENT_FILE_STAGE_FILE || event.data.len() < 40 {
+        return .None
+    }
+    let from = event_text(event, 0)
+    let path = event_text(event, 1)
+    let action = FileAction.from_raw(std.bytes.load_u32_le(event.data, 32))
+    .Some(FileChange { path, previous_path: non_empty(from), action, kind: .None })
+}
+
+priv fn decode_unstage_file(event: Event) -> Option<FileChange> {
+    if event.tag != LORE_EVENT_FILE_UNSTAGE_FILE || event.data.len() < 24 {
+        return .None
+    }
+    let path = event_text(event, 0)
+    let action = FileAction.from_raw(std.bytes.load_u32_le(event.data, 16))
+    .Some(FileChange { path, previous_path: .None, action, kind: .None })
+}
+
+priv fn decode_path_ignore(event: Event) -> Option<str> {
+    if event.tag != LORE_EVENT_PATH_IGNORE || event.texts.len() < 1 {
+        return .None
+    }
+    .Some(event.texts[0].clone())
+}
+
+priv fn decode_status_revision(event: Event, mut status: Status) {
+    if event.tag != LORE_EVENT_REPOSITORY_STATUS_REVISION || event.data.len() < 272 {
+        return
+    }
+    status.repository_id = repo_id_from_slice(event.data[0..16])
+    status.branch_id = branch_id_from_slice(event.data[16..32])
+    status.branch = event_text(event, 0)
+    status.revision = revision_id_from_slice(event.data[48..80])
+    status.revision_number = std.bytes.load_u64_le(event.data, 80)
+    status.remote_revision = revision_id_from_slice(event.data[224..256])
+    status.local_ahead = event.data[264] != 0
+    status.remote_ahead = event.data[265] != 0
+    status.remote_available = event.data[266] != 0
+}
+
+priv fn decode_status_count(event: Event, mut status: Status) {
+    if event.tag != LORE_EVENT_REPOSITORY_STATUS_COUNT || event.data.len() < 16 {
+        return
+    }
+    status.tree_directories = std.bytes.load_u64_le(event.data, 0)
+    status.tree_files = std.bytes.load_u64_le(event.data, 8)
+}
+
+priv fn decode_conflict_resolution(data: [u8]) -> Option<MergeSide> {
+    let flag_conflict = data[34] != 0
+    let flag_unresolved = data[35] != 0
+    if !flag_conflict || flag_unresolved {
+        return .None
+    }
+    if data[37] != 0 {
+        .Some(.Mine)
+    } else if data[38] != 0 {
+        .Some(.Theirs)
+    } else {
+        .Some(.Merged)
+    }
+}
+
+priv fn decode_status_file(event: Event) -> Option<FileStatus> {
+    if event.tag != LORE_EVENT_REPOSITORY_STATUS_FILE || event.data.len() < 56 {
+        return .None
+    }
+    let path = event_text(event, 0)
+    let from = event_text(event, 1)
+    .Some(FileStatus {
+        path
+        previous_path: non_empty(from)
+        size: std.bytes.load_u64_le(event.data, 16)
+        action: FileAction.from_raw(std.bytes.load_u32_le(event.data, 24))
+        kind: NodeKind.from_raw(std.bytes.load_u32_le(event.data, 28))
+        staged: event.data[32] != 0
+        merged: event.data[33] != 0
+        conflicted: event.data[35] != 0
+        dirty: event.data[39] != 0
+        conflict_resolution: decode_conflict_resolution(event.data)
+    })
+}
+
+priv fn decode_commit_revision(event: Event) -> Option<(Option<RepositoryId>, Revision)> {
+    if event.tag != LORE_EVENT_REVISION_COMMIT_REVISION || event.data.len() < 136 {
+        return .None
+    }
+    let repo_id = repo_id_from_slice(event.data[0..16])
+    let branch_id = branch_id_from_slice(event.data[16..32])
+    let id = match revision_id_from_slice(event.data[32..64]) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let number = std.bytes.load_u64_le(event.data, 64)
+    let parents: Vec<RevisionId> = []
+    if revision_id_from_slice(event.data[72..104]) is .Some(p0) {
+        parents.push(p0)
+    }
+    if revision_id_from_slice(event.data[104..136]) is .Some(p1) {
+        parents.push(p1)
+    }
+    .Some((repo_id, Revision { id, number, parents, branch_id, metadata: Map.new() }))
+}
+
+priv fn decode_history_entry(event: Event) -> Option<Revision> {
+    if event.tag != LORE_EVENT_REVISION_HISTORY_ENTRY || event.data.len() < 104 {
+        return .None
+    }
+    let id = match revision_id_from_slice(event.data[0..32]) {
+        .Some(r) => r
+        .None => return .None
+    }
+    let number = std.bytes.load_u64_le(event.data, 32)
+    let parents: Vec<RevisionId> = []
+    if revision_id_from_slice(event.data[40..72]) is .Some(p0) {
+        parents.push(p0)
+    }
+    if revision_id_from_slice(event.data[72..104]) is .Some(p1) {
+        parents.push(p1)
+    }
+    .Some(Revision { id, number, parents, branch_id: .None, metadata: Map.new() })
+}
+
+priv fn attach_metadata(mut rev: Revision, key: str, move value: MetadataValue) {
+    if key == "branch" && rev.branch_id is .None {
+        if value is .Context(ctx) {
+            rev.branch_id = branch_id_from_slice(ctx)
+        }
+    }
+    rev.metadata.insert(key.clone(), move value)
+}
+
+/// Picks the committed revision for `repo_id` (or the last reported revision if none carried a
+/// matching repository id) and attaches all `LORE_EVENT_METADATA` entries that followed it.
+priv fn assemble_commit_revision(events: Vec<Event>, repo_id: RepositoryId) -> Option<Revision> {
+    let matched: Vec<Revision> = []
+    let matched_active = false
+    let fallback: Vec<Revision> = []
+    for ev in events {
+        if ev.tag == LORE_EVENT_REVISION_COMMIT_REVISION {
+            if decode_commit_revision(ev) is .Some((ev_repo, rev)) {
+                let is_match = match ev_repo {
+                    .Some(rid) => rid == repo_id
+                    .None => false
+                }
+                if is_match {
+                    matched.clear()
+                    matched.push(move rev)
+                    matched_active = true
+                } else {
+                    matched_active = false
+                    fallback.clear()
+                    fallback.push(move rev)
+                }
+            }
+        } else if ev.tag == LORE_EVENT_METADATA {
+            if decode_metadata(ev) is .Some((key, value)) {
+                if matched_active && matched.len() > 0 {
+                    attach_metadata(mut matched[0], key, move value)
+                } else if !matched_active && fallback.len() > 0 {
+                    attach_metadata(mut fallback[0], key, move value)
+                }
+            }
+        }
+    }
+    if matched.len() > 0 {
+        try { .Some(matched.pop()?) } catch { std.NotFound { .. } => .None }
+    } else {
+        try { .Some(fallback.pop()?) } catch { std.NotFound { .. } => .None }
+    }
+}
+
+/// Collects `LORE_EVENT_REVISION_HISTORY_ENTRY` events and attaches each revision's trailing
+/// `LORE_EVENT_METADATA` entries.
+priv fn assemble_history(events: Vec<Event>) -> Vec<Revision> {
+    let revisions: Vec<Revision> = []
+    for ev in events {
+        if ev.tag == LORE_EVENT_REVISION_HISTORY_ENTRY {
+            if decode_history_entry(ev) is .Some(rev) {
+                revisions.push(move rev)
+            }
+        } else if ev.tag == LORE_EVENT_METADATA && revisions.len() > 0 {
+            if decode_metadata(ev) is .Some((key, value)) {
+                let idx = revisions.len() - 1
+                attach_metadata(mut revisions[idx], key, move value)
+            }
+        }
+    }
+    revisions
+}

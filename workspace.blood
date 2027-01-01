@@ -1,5 +1,5 @@
-/// The bindings, and the program that proves they reach Lore.
+/// The bindings, spike, quickstart example, and real-library integration suite.
 Workspace {
-    members: ["lore", "spike"]
+    members: ["lore", "spike", "examples/quickstart", "tests/integration"]
     toolchain: "0.0.30"
 }

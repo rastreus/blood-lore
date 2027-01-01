@@ -1,0 +1,243 @@
+namespace lore
+
+priv fn blank_event(tag: u32, move texts: Vec<str> = [], move blobs: Vec<Vec<u8>> = []) -> Event {
+    let data: Vec<u8> = Vec.filled(296, 0)
+    Event { tag, data, texts, blobs, traces: [] }
+}
+
+priv fn put_u32_le(mut buf: Vec<u8>, at: u64, val: u32) {
+    buf[at] = (val & 255).to_u8()
+    buf[at + 1] = ((val >> 8) & 255).to_u8()
+    buf[at + 2] = ((val >> 16) & 255).to_u8()
+    buf[at + 3] = ((val >> 24) & 255).to_u8()
+}
+
+priv fn put_u64_le(mut buf: Vec<u8>, at: u64, val: u64) {
+    for i in 0..8 {
+        buf[at + i] = ((val >> (i * 8)) & 255).to_u8()
+    }
+}
+
+priv fn fill_seq(mut buf: Vec<u8>, at: u64, count: u64, start: u8) {
+    for i in 0..count {
+        buf[at + i] = start + i.to_u8()
+    }
+}
+
+test "decode_metadata handles all seven Lore metadata types" {
+    let ev_str = blank_event(LORE_EVENT_METADATA, ["message", "hello"])
+    put_u32_le(mut ev_str.data, 16, LORE_METADATA_TYPE_STRING)
+    let .Some((k1, v1)) = decode_metadata(ev_str) else { assert false }
+    assert k1 == "message"
+    assert v1.as_str() == .Some("hello")
+
+    let ev_num = blank_event(LORE_EVENT_METADATA, ["timestamp"])
+    put_u32_le(mut ev_num.data, 16, LORE_METADATA_TYPE_NUMERIC)
+    put_u64_le(mut ev_num.data, 24, 1735689600123)
+    let .Some((k2, v2)) = decode_metadata(ev_num) else { assert false }
+    assert k2 == "timestamp"
+    assert v2.as_u64() == .Some(1735689600123)
+
+    let ev_bool = blank_event(LORE_EVENT_METADATA, ["flag"])
+    put_u32_le(mut ev_bool.data, 16, LORE_METADATA_TYPE_BOOLEAN)
+    ev_bool.data[24] = 1
+    let .Some((_, v3)) = decode_metadata(ev_bool) else { assert false }
+    assert v3.as_bool() == .Some(true)
+
+    let blob: Vec<u8> = [1, 2, 3, 4]
+    let ev_bin = blank_event(LORE_EVENT_METADATA, ["raw"], [blob])
+    put_u32_le(mut ev_bin.data, 16, LORE_METADATA_TYPE_BINARY)
+    let .Some((_, v4)) = decode_metadata(ev_bin) else { assert false }
+    assert v4 == .Binary([1, 2, 3, 4])
+
+    let ev_hash = blank_event(LORE_EVENT_METADATA, ["h"])
+    put_u32_le(mut ev_hash.data, 16, LORE_METADATA_TYPE_HASH)
+    fill_seq(mut ev_hash.data, 24, 32, 10)
+    let .Some((_, v5)) = decode_metadata(ev_hash) else { assert false }
+    assert v5 == .Hash(copy_32(ev_hash.data[24..56]))
+
+    let ev_ctx = blank_event(LORE_EVENT_METADATA, ["branch"])
+    put_u32_le(mut ev_ctx.data, 16, LORE_METADATA_TYPE_CONTEXT)
+    fill_seq(mut ev_ctx.data, 24, 16, 20)
+    let .Some((_, v6)) = decode_metadata(ev_ctx) else { assert false }
+    assert v6 == .Context(copy_16(ev_ctx.data[24..40]))
+
+    let ev_addr = blank_event(LORE_EVENT_METADATA, ["addr"])
+    put_u32_le(mut ev_addr.data, 16, LORE_METADATA_TYPE_ADDRESS)
+    fill_seq(mut ev_addr.data, 24, 32, 30)
+    fill_seq(mut ev_addr.data, 56, 16, 70)
+    let .Some((_, v7)) = decode_metadata(ev_addr) else { assert false }
+    assert v7 == .Address(ContentAddress {
+        hash: copy_32(ev_addr.data[24..56])
+        context: copy_16(ev_addr.data[56..72])
+    })
+}
+
+test "decode stage, unstage, ignore, and create events" {
+    let ev_stage = blank_event(LORE_EVENT_FILE_STAGE_FILE, ["old.txt", "new.txt"])
+    put_u32_le(mut ev_stage.data, 32, LORE_FILE_ACTION_MOVE)
+    let .Some(sc) = decode_stage_file(ev_stage) else { assert false }
+    assert sc.path == "new.txt"
+    assert sc.previous_path == .Some("old.txt")
+    assert sc.action == .Move
+
+    let ev_stage_add = blank_event(LORE_EVENT_FILE_STAGE_FILE, ["", "note.txt"])
+    put_u32_le(mut ev_stage_add.data, 32, LORE_FILE_ACTION_ADD)
+    let .Some(sa) = decode_stage_file(ev_stage_add) else { assert false }
+    assert sa.previous_path is .None
+    assert sa.action == .Add
+
+    let ev_unstage = blank_event(LORE_EVENT_FILE_UNSTAGE_FILE, ["note.txt"])
+    put_u32_le(mut ev_unstage.data, 16, LORE_FILE_ACTION_DELETE)
+    let .Some(uc) = decode_unstage_file(ev_unstage) else { assert false }
+    assert uc.path == "note.txt"
+    assert uc.action == .Delete
+
+    let ev_ignore = blank_event(LORE_EVENT_PATH_IGNORE, ["missing.txt"])
+    assert decode_path_ignore(ev_ignore) == .Some("missing.txt")
+
+    let ev_create = blank_event(LORE_EVENT_REPOSITORY_CREATE, ["demo", "/tmp/demo"])
+    fill_seq(mut ev_create.data, 0, 16, 1)
+    let .Some(rid) = decode_create_id(ev_create) else { assert false }
+    assert rid == RepositoryId.from_bytes(ev_create.data[0..16])?
+}
+
+test "decode status revision, count, and file including conflict resolutions" {
+    let status = Status.empty()
+    let ev_rev = blank_event(LORE_EVENT_REPOSITORY_STATUS_REVISION, ["main"])
+    fill_seq(mut ev_rev.data, 0, 16, 5)
+    fill_seq(mut ev_rev.data, 16, 16, 9)
+    fill_seq(mut ev_rev.data, 48, 32, 11)
+    put_u64_le(mut ev_rev.data, 80, 3)
+    ev_rev.data[264] = 1
+    decode_status_revision(ev_rev, mut status)
+    assert status.branch == "main"
+    assert status.revision_number == 3
+    assert status.local_ahead
+    assert !status.remote_ahead
+    assert !status.remote_available
+    assert status.repository_id is .Some(_)
+    assert status.branch_id is .Some(_)
+    assert status.revision is .Some(_)
+    assert status.remote_revision is .None
+
+    let ev_cnt = blank_event(LORE_EVENT_REPOSITORY_STATUS_COUNT)
+    put_u64_le(mut ev_cnt.data, 0, 2)
+    put_u64_le(mut ev_cnt.data, 8, 7)
+    decode_status_count(ev_cnt, mut status)
+    assert status.tree_directories == 2
+    assert status.tree_files == 7
+
+    let ev_file = blank_event(LORE_EVENT_REPOSITORY_STATUS_FILE, ["b.txt", "a.txt"])
+    put_u64_le(mut ev_file.data, 16, 128)
+    put_u32_le(mut ev_file.data, 24, LORE_FILE_ACTION_MOVE)
+    put_u32_le(mut ev_file.data, 28, LORE_NODE_TYPE_FILE)
+    ev_file.data[32] = 1
+    ev_file.data[34] = 1
+    ev_file.data[37] = 1
+    let .Some(fs) = decode_status_file(ev_file) else { assert false }
+    assert fs.path == "b.txt"
+    assert fs.previous_path == .Some("a.txt")
+    assert fs.size == 128
+    assert fs.action == .Move
+    assert fs.kind == .Some(.File)
+    assert fs.staged
+    assert !fs.dirty
+    assert !fs.conflicted
+    assert fs.conflict_resolution == .Some(.Mine)
+
+    ev_file.data[37] = 0
+    ev_file.data[38] = 1
+    let .Some(fs_theirs) = decode_status_file(ev_file) else { assert false }
+    assert fs_theirs.conflict_resolution == .Some(.Theirs)
+
+    ev_file.data[38] = 0
+    let .Some(fs_merged) = decode_status_file(ev_file) else { assert false }
+    assert fs_merged.conflict_resolution == .Some(.Merged)
+
+    ev_file.data[35] = 1
+    let .Some(fs_unresolved) = decode_status_file(ev_file) else { assert false }
+    assert fs_unresolved.conflicted
+    assert fs_unresolved.conflict_resolution is .None
+}
+
+test "assemble_commit_revision selects matching repository and attaches metadata" {
+    let target_bytes: [u8; 16] = [1; 16]
+    let other_bytes: [u8; 16] = [2; 16]
+    let target_repo = RepositoryId.from_bytes(target_bytes)?
+
+    let ev_target = blank_event(LORE_EVENT_REVISION_COMMIT_REVISION)
+    fill_seq(mut ev_target.data, 0, 16, 1)
+    for i in 0..16 { ev_target.data[i] = target_bytes[i] }
+    fill_seq(mut ev_target.data, 16, 16, 40)
+    fill_seq(mut ev_target.data, 32, 32, 50)
+    put_u64_le(mut ev_target.data, 64, 2)
+    fill_seq(mut ev_target.data, 72, 32, 60)
+
+    let ev_msg = blank_event(LORE_EVENT_METADATA, ["message", "Main commit"])
+    put_u32_le(mut ev_msg.data, 16, LORE_METADATA_TYPE_STRING)
+
+    let ev_other = blank_event(LORE_EVENT_REVISION_COMMIT_REVISION)
+    for i in 0..16 { ev_other.data[i] = other_bytes[i] }
+    fill_seq(mut ev_other.data, 32, 32, 90)
+    put_u64_le(mut ev_other.data, 64, 9)
+
+    let ev_other_msg = blank_event(LORE_EVENT_METADATA, ["message", "Linked commit"])
+    put_u32_le(mut ev_other_msg.data, 16, LORE_METADATA_TYPE_STRING)
+
+    let .Some(rev) = assemble_commit_revision([ev_target, ev_msg, ev_other, ev_other_msg], target_repo) else { assert false }
+    assert rev.number == 2
+    assert rev.parents.len() == 1
+    assert rev.branch_id is .Some(_)
+    assert rev.message() == .Some("Main commit")
+}
+
+test "assemble_history attaches metadata and branch id to each revision" {
+    let ev1 = blank_event(LORE_EVENT_REVISION_HISTORY_ENTRY)
+    fill_seq(mut ev1.data, 0, 32, 10)
+    put_u64_le(mut ev1.data, 32, 2)
+    fill_seq(mut ev1.data, 40, 32, 20)
+
+    let m1_msg = blank_event(LORE_EVENT_METADATA, ["message", "Second"])
+    put_u32_le(mut m1_msg.data, 16, LORE_METADATA_TYPE_STRING)
+    let m1_branch = blank_event(LORE_EVENT_METADATA, ["branch"])
+    put_u32_le(mut m1_branch.data, 16, LORE_METADATA_TYPE_CONTEXT)
+    fill_seq(mut m1_branch.data, 24, 16, 8)
+    let m1_ts = blank_event(LORE_EVENT_METADATA, ["timestamp"])
+    put_u32_le(mut m1_ts.data, 16, LORE_METADATA_TYPE_NUMERIC)
+    put_u64_le(mut m1_ts.data, 24, 1000)
+
+    let ev2 = blank_event(LORE_EVENT_REVISION_HISTORY_ENTRY)
+    fill_seq(mut ev2.data, 0, 32, 20)
+    put_u64_le(mut ev2.data, 32, 1)
+
+    let m2_msg = blank_event(LORE_EVENT_METADATA, ["message", "First"])
+    put_u32_le(mut m2_msg.data, 16, LORE_METADATA_TYPE_STRING)
+
+    let history = assemble_history([ev1, m1_msg, m1_branch, m1_ts, ev2, m2_msg])
+    assert history.len() == 2
+    assert history[0].number == 2
+    assert history[0].message() == .Some("Second")
+    assert history[0].timestamp_ms() == .Some(1000)
+    assert history[0].branch_id is .Some(_)
+    assert history[0].parents.len() == 1
+    assert history[1].number == 1
+    assert history[1].message() == .Some("First")
+    assert history[1].parents.is_empty()
+}
+
+test "FileAction and NodeKind conversions and Show" {
+    assert FileAction.from_raw(LORE_FILE_ACTION_KEEP) == .Keep
+    assert FileAction.from_raw(LORE_FILE_ACTION_ADD) == .Add
+    assert FileAction.from_raw(LORE_FILE_ACTION_DELETE) == .Delete
+    assert FileAction.from_raw(LORE_FILE_ACTION_MOVE) == .Move
+    assert FileAction.from_raw(LORE_FILE_ACTION_COPY) == .Copy
+    assert FileAction.from_raw(99) == .Other { code: 99 }
+    assert std.text.show(FileAction.Add) == "add"
+    assert std.text.show(FileAction.Other { code: 99 }) == "action 99"
+
+    assert NodeKind.from_raw(LORE_NODE_TYPE_DIRECTORY) == .Some(.Directory)
+    assert NodeKind.from_raw(LORE_NODE_TYPE_FILE) == .Some(.File)
+    assert NodeKind.from_raw(LORE_NODE_TYPE_LINK) == .Some(.Link)
+    assert NodeKind.from_raw(42) is .None
+}

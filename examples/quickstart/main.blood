@@ -1,0 +1,152 @@
+/// End-to-end walkthrough of the Phase 1 Slice 1 `lore` API:
+/// version, create, open, missing-path rejection, stage, commit, history, status,
+/// nothing-staged refusal, and shutdown.
+///
+///   quickstart DIR     DIR must be empty or not yet exist
+namespace quickstart
+
+priv const NOTE: str = "note.txt"
+priv const MESSAGE: str = "Add a note from Blood"
+priv const WHO: str = "quickstart@blood-lore.invalid"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: quickstart DIR")
+        return 2
+    }
+    provide { lore.Live } {
+        try {
+            run(args[0])?
+            0
+        } catch {
+            lore.Error { code, kind, message, trace } => {
+                let err = lore.Error { code, kind, message, trace }
+                complain("$err")
+            }
+            CheckFailed { what } => complain("check failed: $what")
+            _ => ?
+        }
+    }
+}
+
+priv struct CheckFailed { what: str }
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("quickstart: $why")
+    1
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn run(dir: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, CheckFailed
+} {
+    say("1 version: ${lore.version()?}")?
+    say("  user directory: ${lore.user_directory()?}")?
+
+    std.sys.Fs.make_dir_all(dir)?
+    let config = lore.Repository.Config { identity: .Some(WHO), offline: true }
+    let created = lore.Repository.create(dir, lore.Repository.CreateOptions {
+        name: "quickstart"
+        description: .Some("Phase 1 core API walkthrough")
+        store: .Local
+        config: config.clone()
+    })?
+    let repo = lore.Repository.open(dir, config)?
+    if repo.id != created.id {
+        fail CheckFailed { what: "opened repository id did not match created id" }
+    }
+    say("2 created & opened: quickstart at ${repo.path}, id ${repo.id}")?
+
+    // Missing path is rejected by Lore because working_directory is pinned to the repo root.
+    let missing_err = try {
+        let _ = repo.stage(["does-not-exist.txt"])?
+        ""
+    } catch {
+        lore.Error { code, kind, message, .. } => {
+            if kind != .Internal && kind != .PathIgnored {
+                fail CheckFailed { what: "unexpected error for missing path: $code ($kind): $message" }
+            }
+            "$code ($kind): $message"
+        }
+    }
+    if missing_err.is_empty() {
+        fail CheckFailed { what: "staging a missing path silently succeeded" }
+    }
+    say("3 missing path refused: $missing_err")?
+
+    // A path outside the repository triggers LORE_EVENT_PATH_IGNORE with status 0; Blood turns it into PathIgnored.
+    let outside_err = try {
+        let _ = repo.stage(["../outside.txt"])?
+        ""
+    } catch {
+        lore.Error { kind, message, .. } => {
+            if kind != .PathIgnored {
+                fail CheckFailed { what: "expected PathIgnored for outside path, got $kind ($message)" }
+            }
+            "$kind: $message"
+        }
+    }
+    if outside_err.is_empty() {
+        fail CheckFailed { what: "staging an outside path silently succeeded" }
+    }
+    say("  outside path refused: $outside_err")?
+
+    std.sys.write_text("${repo.path}/$NOTE", "Written by Blood, kept by Lore.\n")?
+    let staged = repo.stage([NOTE])?
+    if staged.len() != 1 {
+        fail CheckFailed { what: "expected 1 staged change, got ${staged.len()}" }
+    }
+    say("4 staged: ${staged[0].path}, action ${staged[0].action}")?
+
+    let committed = repo.commit(MESSAGE)?
+    say("  committed: revision ${committed.number}, ${committed.id}")?
+
+    let history = repo.history(.Some(1))?
+    if history.len() != 1 {
+        fail CheckFailed { what: "expected 1 history entry, got ${history.len()}" }
+    }
+    let head = history[0].clone()
+    say("5 history: revision ${head.number}, ${head.id}")?
+    if head.message() is .Some(msg) { say("    message: $msg")? }
+    if head.creator() is .Some(who) { say("    created-by: $who")? }
+    if head.committer() is .Some(who) { say("    committed-by: $who")? }
+    if head.id != committed.id {
+        fail CheckFailed { what: "history head does not match committed revision" }
+    }
+    if head.message() != .Some(MESSAGE) {
+        fail CheckFailed { what: "commit message did not round-trip" }
+    }
+
+    let status = repo.status()?
+    say("  status: ${status.branch} at revision ${status.revision_number}, ${status.revision ?? committed.id}")?
+    say("    files in tree: ${status.tree_files}, changed on disk: ${status.files.len()}")?
+    if status.revision != .Some(committed.id) {
+        fail CheckFailed { what: "status revision does not match committed revision" }
+    }
+    if status.tree_files != 1 || status.files.len() != 0 {
+        fail CheckFailed { what: "expected 1 unchanged file in tree" }
+    }
+
+    let refused = try {
+        let _ = repo.commit("Should fail")?
+        ""
+    } catch {
+        lore.Error { code, kind, message, .. } => {
+            if kind != .NothingStaged || code != 40 {
+                fail CheckFailed { what: "expected NothingStaged (40), got $kind ($code): $message" }
+            }
+            "$code ($kind), $message"
+        }
+    }
+    if refused.is_empty() {
+        fail CheckFailed { what: "a second commit with nothing staged went through" }
+    }
+    say("6 second commit refused: $refused")?
+
+    lore.shutdown()?
+    say("7 shutdown: ok")?
+}

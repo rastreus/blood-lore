@@ -6,8 +6,9 @@ namespace lore
 /// `sizeof(lore_event_t)`, and where its union begins.
 priv const EVENT_BYTES: u64 = 304
 priv const DATA: u64 = 8
+priv const TRACE_BYTES: u64 = 40
 
-/// The C library, for the copying.
+/// The C library, for copying event payloads, argument arrays, pipes, and working directory lookup.
 pub shareable extern service Sys {
     fn peek(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
     fn fill(to: u64, @ptr from: [Text], bytes: u64) -> u64 = "memcpy"
@@ -17,6 +18,7 @@ pub shareable extern service Sys {
     fn read(fd: i32, mut to: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn write(fd: i32, from: [u8]) -> i64 fails { std.os.Errno } = "write"
     fn close(fd: i32) -> i32 = "close"
+    fn getcwd(mut buf: [u8]) -> u64 = "getcwd"
     @c_symbol("blood_lore_event") fn receiver() -> std.ffi.CFn<fn(std.ffi.Ptr<EventData>, u64) -> ()>
 }
 
@@ -26,31 +28,48 @@ pub struct Ends {
     pub write: i32
 }
 
-/// An event copied out of Lore: the bytes of its union, and the text its pointers led to.
+/// An event copied out of Lore: the bytes of its union, copied strings, binary blobs, and error trace.
 pub struct Event {
     pub tag: u32
     pub data: Vec<u8>
     pub texts: Vec<str>
+    pub blobs: Vec<Vec<u8>>
+    pub traces: Vec<Error.TraceLocation>
 }
 
-/// What a failed call says of itself. `code` is a `lore_error_code_t`, or -1 for an internal error.
+/// What a failed call says of itself. Kept for the Phase 0 spike; prefer `lore.Error`.
 pub struct Failure {
     pub code: i32
     pub message: str
 }
 
-/// Where the strings sit in the union, for the tags the spike reads.
+/// Where `lore_string_t` fields sit in the union for events the core slice reads.
 priv fn texts_at(tag: u32, event: [u8]) -> Vec<u64> {
     match tag {
         LORE_EVENT_COMPLETE => [16]
-        LORE_EVENT_LOG => [32]
+        LORE_EVENT_LOG => [16, 32]
         LORE_EVENT_FILE_STAGE_FILE => [0, 16]
+        LORE_EVENT_FILE_UNSTAGE_FILE => [0]
         LORE_EVENT_PATH_IGNORE => [0]
         LORE_EVENT_REPOSITORY_CREATE => [16, 32]
         LORE_EVENT_REPOSITORY_STATUS_REVISION => [32]
-        LORE_EVENT_REPOSITORY_STATUS_FILE => [0]
+        LORE_EVENT_REPOSITORY_STATUS_FILE => [0, 40]
+        LORE_EVENT_REVISION_INFO_DELTA => [0, 32]
         LORE_EVENT_METADATA => if std.bytes.load_u32_le(event, DATA + 16) == LORE_METADATA_TYPE_STRING { [0, 24] } else { [0] }
         _ => []
+    }
+}
+
+priv fn push_remote_bytes(mut frame: std.bytes.Bytes, from: u64, len: u64) needs { Sys } {
+    frame.push_u64_le(len)
+    if from != 0 && len > 0 {
+        let copy: Vec<u8> = Vec.filled(len, 0)
+        let _ = Sys.peek(mut copy, from, len)
+        frame.push_bytes(copy)
+    } else if len > 0 {
+        // Should never happen for valid Lore slices; emit zero bytes so framing stays consistent.
+        let zeros: Vec<u8> = Vec.filled(len, 0)
+        frame.push_bytes(zeros)
     }
 }
 
@@ -62,20 +81,53 @@ pub fn receive(event: std.ffi.Ptr<EventData>, context: u64) needs { Sys } {
     let _ = Sys.peek(mut raw, event.raw(), EVENT_BYTES)
     let tag = std.bytes.load_u32_le(raw, 0)
     let at = texts_at(tag, raw)
-    let frame = std.bytes.Bytes.with_capacity(EVENT_BYTES + 64)
+
+    let has_binary_blob = tag == LORE_EVENT_METADATA && std.bytes.load_u32_le(raw, DATA + 16) == LORE_METADATA_TYPE_BINARY
+    let blob_count: u32 = if has_binary_blob { 1 } else { 0 }
+
+    let trace_ptr: u64 = if tag == LORE_EVENT_COMPLETE { std.bytes.load_u64_le(raw, DATA + 32) } else { 0 }
+    let trace_count_u64: u64 = if tag == LORE_EVENT_COMPLETE && trace_ptr != 0 {
+        std.bytes.load_u64_le(raw, DATA + 40)
+    } else {
+        0
+    }
+
+    let frame = std.bytes.Bytes.with_capacity(EVENT_BYTES + 128)
     frame.push_u32_le(tag)
     frame.push_u32_le(at.len().to_u32())
+    frame.push_u32_le(blob_count)
+    frame.push_u32_le(trace_count_u64.to_u32())
     frame.push_bytes(raw[DATA..EVENT_BYTES])
+
     for offset in at {
         let from = std.bytes.load_u64_le(raw, DATA + offset)
         let len = std.bytes.load_u64_le(raw, DATA + offset + 8)
-        frame.push_u64_le(len)
-        if len > 0 {
-            let copy: Vec<u8> = Vec.filled(len, 0)
-            let _ = Sys.peek(mut copy, from, len)
-            frame.push_bytes(copy)
+        push_remote_bytes(mut frame, from, len)
+    }
+
+    if has_binary_blob {
+        let payload_ptr = std.bytes.load_u64_le(raw, DATA + 24)
+        let payload_len = std.bytes.load_u64_le(raw, DATA + 32)
+        push_remote_bytes(mut frame, payload_ptr, payload_len)
+    }
+
+    if trace_ptr != 0 && trace_count_u64 > 0 {
+        for i in 0..trace_count_u64 {
+            let loc: [u8; 40] = [0; 40]
+            let _ = Sys.peek(mut loc, trace_ptr + i * TRACE_BYTES, TRACE_BYTES)
+            let file_ptr = std.bytes.load_u64_le(loc, 0)
+            let file_len = std.bytes.load_u64_le(loc, 8)
+            let line = std.bytes.load_u32_le(loc, 16)
+            let column = std.bytes.load_u32_le(loc, 20)
+            let ctx_ptr = std.bytes.load_u64_le(loc, 24)
+            let ctx_len = std.bytes.load_u64_le(loc, 32)
+            push_remote_bytes(mut frame, file_ptr, file_len)
+            frame.push_u32_le(line)
+            frame.push_u32_le(column)
+            push_remote_bytes(mut frame, ctx_ptr, ctx_len)
         }
     }
+
     send(context.to_i32(), frame.view_of())
 }
 
@@ -91,7 +143,8 @@ priv fn send(fd: i32, bytes: [u8]) needs { Sys } {
     }
 }
 
-/// One call's events. Give `callback` to exactly one call, then `wait`, which is also what closes it.
+/// One call's events. Give `callback` to exactly one call, then drain it with `collect`, `each`,
+/// or `wait`, which also closes the pipe.
 pub linear struct Pump { priv ends: Ends }
 
 pub fn Pump.open() -> Pump needs { Sys } fails { std.os.Errno } {
@@ -100,12 +153,63 @@ pub fn Pump.open() -> Pump needs { Sys } fails { std.os.Errno } {
     Pump { ends }
 }
 
+pub fn Pump.open_or_fail() -> Pump needs { Sys } fails { Error } {
+    Pump.open() catch {
+        std.os.Errno { code } => fail internal_error("failed to open event pipe (errno $code)")
+    }
+}
+
 pub fn Pump.callback(p: Pump) -> Callback needs { Sys } {
     Callback { context: p.ends.write.to_u64(), func: Sys.receiver() }
 }
 
-/// Blocks until the call ends, and gives back what it said before then. Every Lore call sends
-/// `LORE_EVENT_COMPLETE` and then `LORE_EVENT_END`, exactly once each, even one it refuses to start.
+/// Blocks until `LORE_EVENT_END`, invoking `on_event` on the caller's thread for each event other
+/// than `COMPLETE`, `END`, and `LOG`. Always drains the pipe to `END` and closes both descriptors.
+/// If `COMPLETE` carried an error, fails with `lore.Error` after `END`.
+pub fn Pump.each(move p: Pump, on_event: Event -> ()) needs { Sys } fails { Error } {
+    let Pump { ends } = move p
+    defer {
+        let _ = Sys.close(ends.read)
+        let _ = Sys.close(ends.write)
+    }
+    let failure: Option<Error> = .None
+    let io_error: Option<Error> = .None
+    while true {
+        let event = try { next(ends.read)? } catch {
+            std.os.Errno { code } => {
+                io_error = .Some(internal_error("event pipe read failed (errno $code)"))
+                break
+            }
+        }
+        if event.tag == LORE_EVENT_END { break }
+        if event.tag == LORE_EVENT_COMPLETE {
+            let status = std.bytes.load_i32_le(event.data, 0)
+            let detail_code = std.bytes.load_i32_le(event.data, 8)
+            let code = if detail_code != 0 { detail_code } else { status }
+            if code != 0 {
+                let message = if event.texts.len() > 0 { event.texts[0].clone() } else { "" }
+                failure = .Some(Error.with_trace(code, message, event.traces.clone()))
+            }
+        } else if event.tag == LORE_EVENT_LOG {
+            // Ignored until logging hooks are wired in a later slice.
+        } else {
+            on_event(event)
+        }
+    }
+    if move io_error is .Some(e) { fail e }
+    if move failure is .Some(e) { fail e }
+}
+
+/// Blocks until the call ends and returns all non-control events, failing with `lore.Error` if
+/// `COMPLETE` carried an error.
+pub fn Pump.collect(move p: Pump) -> Vec<Event> needs { Sys } fails { Error } {
+    let events: Vec<Event> = []
+    Pump.each(move p) { ev => events.push(ev.clone()) }?
+    events
+}
+
+/// Blocks until the call ends, and gives back what it said before then. Kept for the Phase 0 spike;
+/// prefer `Pump.collect` or `Pump.each`.
 pub fn Pump.wait(move p: Pump) -> Vec<Event> needs { Sys } fails { Failure, std.os.Errno, std.Malformed } {
     let Pump { ends } = move p
     defer {
@@ -118,8 +222,13 @@ pub fn Pump.wait(move p: Pump) -> Vec<Event> needs { Sys } fails { Failure, std.
         let event = next(ends.read)?
         if event.tag == LORE_EVENT_END { break }
         if event.tag == LORE_EVENT_COMPLETE {
-            let code = std.bytes.load_i32_le(event.data, 0)
-            if code != 0 { failure = .Some(Failure { code, message: event.texts[0].clone() }) }
+            let status = std.bytes.load_i32_le(event.data, 0)
+            let detail_code = std.bytes.load_i32_le(event.data, 8)
+            let code = if detail_code != 0 { detail_code } else { status }
+            if code != 0 {
+                let message = if event.texts.len() > 0 { event.texts[0].clone() } else { "" }
+                failure = .Some(Failure { code, message })
+            }
         } else {
             events.push(move event)
         }
@@ -128,24 +237,51 @@ pub fn Pump.wait(move p: Pump) -> Vec<Event> needs { Sys } fails { Failure, std.
     events
 }
 
-priv fn next(fd: i32) -> Event needs { Sys } fails { std.os.Errno, std.Malformed } {
-    let head = take(fd, 8)?
+priv fn next(fd: i32) -> Event needs { Sys } fails { std.os.Errno } {
+    let head = take(fd, 16)?
+    let tag = std.bytes.load_u32_le(head, 0)
+    let text_count = std.bytes.load_u32_le(head, 4)
+    let blob_count = std.bytes.load_u32_le(head, 8)
+    let trace_count = std.bytes.load_u32_le(head, 12)
     let data = take(fd, EVENT_BYTES - DATA)?
+
     let texts: Vec<str> = []
-    for _ in 0..std.bytes.load_u32_le(head, 4) {
+    for _ in 0..text_count {
         let len = std.bytes.load_u64_le(take(fd, 8)?, 0)
-        texts.push(std.text.from_utf8(take(fd, len)?)?)
+        texts.push(std.text.from_utf8_lossy(take(fd, len)?))
     }
-    Event { tag: std.bytes.load_u32_le(head, 0), data, texts }
+
+    let blobs: Vec<Vec<u8>> = []
+    for _ in 0..blob_count {
+        let len = std.bytes.load_u64_le(take(fd, 8)?, 0)
+        blobs.push(take(fd, len)?)
+    }
+
+    let traces: Vec<Error.TraceLocation> = []
+    for _ in 0..trace_count {
+        let file_len = std.bytes.load_u64_le(take(fd, 8)?, 0)
+        let file = std.text.from_utf8_lossy(take(fd, file_len)?)
+        let meta = take(fd, 8)?
+        let line = std.bytes.load_u32_le(meta, 0)
+        let column = std.bytes.load_u32_le(meta, 4)
+        let ctx_len = std.bytes.load_u64_le(take(fd, 8)?, 0)
+        let context = std.text.from_utf8_lossy(take(fd, ctx_len)?)
+        traces.push(Error.TraceLocation { file, line, column, context })
+    }
+
+    Event { tag, data, texts, blobs, traces }
 }
 
-/// This end never sees end of file, because `Pump` holds the write end open until `wait` is done.
+/// Reads exactly `len` bytes. An unexpected EOF fails with `EPIPE` rather than spinning forever.
 priv fn take(fd: i32, len: u64) -> Vec<u8> needs { Sys } fails { std.os.Errno } {
     let bytes: Vec<u8> = Vec.filled(len, 0)
     let have: u64 = 0
     while have < len {
         let n: i64 = Sys.read(fd, mut bytes.items.slice_mut(have, len)) catch {
             std.os.Errno { code } => if code == std.os.EINTR { 0 } else { fail std.os.Errno { code } }
+        }
+        if n == 0 {
+            fail std.os.Errno { code: std.os.EPIPE }
         }
         have += n.to_u64()
     }

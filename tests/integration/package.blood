@@ -1,0 +1,8 @@
+/// Native real-library integration test harness for blood-lore (workaround while
+/// `blood test --engine native` cannot stage `lib/liblore.dylib` beside its cached runtime dylib).
+Package {
+    name: "integration"
+    entry: "integration.main"
+    caps: [.Env, .Stdio, .Fs]
+    deps: [Dep { name: "lore", allow_ffi: true, caps: [] }]
+}

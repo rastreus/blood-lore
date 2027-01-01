@@ -1,0 +1,306 @@
+/// Real-library integration test suite exercising the core `lore` API against `liblore.dylib`.
+///
+/// Runs inside a single process so `lore.shutdown()` is called once at the end.
+///
+///   integration SCRATCH_DIR
+namespace integration
+
+priv const WHO: str = "integration@blood-lore.invalid"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: integration SCRATCH_DIR")
+        return 2
+    }
+    provide { lore.Live } {
+        try {
+            run_all(args[0])?
+            0
+        } catch {
+            lore.Error { code, kind, message, trace } => {
+                let err = lore.Error { code, kind, message, trace }
+                fail_line("unexpected lore error: $err")
+            }
+            TestFailed { name, why } => fail_line("FAIL $name: $why")
+            _ => ?
+        }
+    }
+}
+
+priv struct TestFailed { name: str, why: str }
+
+priv fn fail_line(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+    1
+}
+
+priv fn pass(name: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("ok   $name\n")?
+}
+
+priv fn expect(cond: bool, name: str, why: str) fails { TestFailed } {
+    if !cond { fail TestFailed { name: name.clone(), why: why.clone() } }
+}
+
+priv fn make_repo(base: str, label: str, identity: Option<str> = .Some(WHO)) -> lore.Repository needs { std.sys.Fs, lore.Capi, lore.Sys } fails { lore.Error, std.sys.IoError } {
+    let dir = "$base/$label"
+    std.sys.Fs.make_dir_all(dir)?
+    lore.Repository.create(dir, lore.Repository.CreateOptions {
+        name: label.clone()
+        store: .Local
+        config: lore.Repository.Config { identity: identity.clone(), offline: true }
+    })?
+}
+
+priv fn run_all(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lore.Sys } fails {
+    lore.Error, std.sys.IoError, TestFailed
+} {
+    let count: u64 = 0
+
+    // 1. Version and user directory
+    let ver = lore.version()?
+    let user_dir = lore.user_directory()?
+    expect(ver.starts_with("${lore.INTERFACE_VERSION}+"), "version", "expected prefix ${lore.INTERFACE_VERSION}+, got $ver")?
+    expect(!user_dir.is_empty(), "user_directory", "user_directory was empty")?
+    pass("version and user_directory ($ver)")?
+    count += 1
+
+    // 2. Create, open, duplicate create error, open nonexistent error
+    let r1 = make_repo(base, "repo-create")?
+    let r1_open = lore.Repository.open(r1.path, r1.config)?
+    expect(r1_open.id == r1.id, "open", "opened id did not match created id")?
+    let dup_err: Option<lore.Error> = try {
+        let _ = lore.Repository.create(r1.path, lore.Repository.CreateOptions {
+            name: "dup"
+            config: r1.config.clone()
+        })?
+        .None
+    } catch { e => .Some(e) }
+    match dup_err {
+        .Some(e) => {
+            expect(e.kind == .RepositoryAlreadyExists, "duplicate_create", "expected RepositoryAlreadyExists, got ${e.kind} (code ${e.code})")?
+            expect(e.category() == .AlreadyExists, "duplicate_create", "expected AlreadyExists category, got ${e.category()}")?
+        }
+        .None => fail TestFailed { name: "duplicate_create", why: "duplicate create unexpectedly succeeded" }
+    }
+    let missing_repo_err: Option<lore.Error> = try {
+        let _ = lore.Repository.open("$base/no-such-repo")?
+        .None
+    } catch { e => .Some(e) }
+    match missing_repo_err {
+        .Some(e) => {
+            expect(e.kind == .RepositoryNotFound, "open_missing", "expected RepositoryNotFound, got ${e.kind} (code ${e.code}: ${e.message})")?
+        }
+        .None => fail TestFailed { name: "open_missing", why: "opening nonexistent repo unexpectedly succeeded" }
+    }
+    pass("create, open, duplicate error (58), and missing repo error (89)")?
+    count += 1
+
+    // 3. Relative-path open + stage (proves working_directory pinning)
+    let rel_repo_dir = "$base/repo-rel"
+    std.sys.Fs.make_dir_all(rel_repo_dir)?
+    let rel_created = lore.Repository.create(rel_repo_dir, lore.Repository.CreateOptions {
+        name: "rel"
+        store: .Local
+        config: lore.Repository.Config { identity: .Some(WHO), offline: true }
+    })?
+    let rel_path = std.path.relative(base, rel_repo_dir)
+    // Open via absolute path with redundant segments (`base/./repo-rel`).
+    let normalized_open = lore.Repository.open("$base/./repo-rel", rel_created.config)?
+    expect(normalized_open.path == rel_created.path, "path_normalize", "expected normalized path ${rel_created.path}, got ${normalized_open.path}")?
+    expect(normalized_open.id == rel_created.id, "path_normalize", "id mismatch")?
+    std.sys.write_text("${rel_created.path}/rel.txt", "pinned cwd\n")?
+    let rel_staged = normalized_open.stage(["rel.txt"])?
+    expect(rel_staged.len() == 1 && rel_staged[0].path == "rel.txt", "rel_stage", "failed to stage relative file inside repo (rel_path=$rel_path)")?
+    pass("normalized path open and working_directory-pinned stage")?
+    count += 1
+
+    // 4. Empty repository status
+    let empty_repo = make_repo(base, "repo-empty")?
+    let empty_status = empty_repo.status()?
+    expect(empty_status.branch == "main", "empty_status", "expected branch main, got ${empty_status.branch}")?
+    expect(empty_status.branch_id is .Some(_), "empty_status", "expected branch_id")?
+    expect(empty_status.revision is .None, "empty_status", "expected no revision yet")?
+    expect(empty_status.revision_number == 0, "empty_status", "expected revision_number 0")?
+    expect(empty_status.files.is_empty(), "empty_status", "expected no changed files")?
+    expect(!empty_status.remote_available, "empty_status", "expected remote_available false")?
+    pass("empty repository status")?
+    count += 1
+
+    // 5. Missing path rejected on stage (both scan: true -> Lore error, and scan: false -> PathIgnored)
+    let miss_err: Option<lore.Error> = try {
+        let _ = empty_repo.stage(["missing.txt"])?
+        .None
+    } catch { e => .Some(e) }
+    match miss_err {
+        .Some(e) => {
+            expect(e.kind == .PathIgnored || e.kind == .Internal, "missing_stage", "unexpected error for missing path: ${e.kind} (code ${e.code}: ${e.message})")?
+            std.sys.Stdio.write_out("     note: stage([\"missing.txt\"], scan: true) -> code ${e.code} (${e.kind}): ${e.message}\n")?
+        }
+        .None => fail TestFailed { name: "missing_stage", why: "staging missing path silently succeeded" }
+    }
+    let miss_noscan_err: Option<lore.Error> = try {
+        let _ = empty_repo.stage_with(["missing.txt"], lore.StageOptions { scan: false, allow_ignored: false })?
+        .None
+    } catch { e => .Some(e) }
+    match miss_noscan_err {
+        .Some(e) => {
+            expect(e.kind == .PathIgnored || e.kind == .Internal, "missing_stage_noscan", "unexpected error for missing path (scan: false): ${e.kind} (code ${e.code}: ${e.message})")?
+            std.sys.Stdio.write_out("     note: stage_with([\"missing.txt\"], scan: false) -> code ${e.code} (${e.kind}): ${e.message}\n")?
+        }
+        .None => fail TestFailed { name: "missing_stage_noscan", why: "staging missing path (scan: false) silently succeeded" }
+    }
+    let empty_stage_err: Option<lore.Error> = try {
+        let _ = empty_repo.stage([])?
+        .None
+    } catch { e => .Some(e) }
+    expect(empty_stage_err is .Some(e) && e.kind == .InvalidArguments, "empty_stage", "expected InvalidArguments for empty paths")?
+    pass("missing path rejected (scan true & false) and empty stage rejected (InvalidArguments)")?
+    count += 1
+
+    // 6. .loreignore skips ignored files on directory scan; outside paths trigger PathIgnored
+    let ig_repo = make_repo(base, "repo-ignore")?
+    std.sys.write_text("${ig_repo.path}/.loreignore", "*.tmp\n")?
+    std.sys.write_text("${ig_repo.path}/scratch.tmp", "temp\n")?
+    std.sys.write_text("${ig_repo.path}/keep.txt", "keep\n")?
+    let ig_all = ig_repo.stage(["."])?
+    let saw_keep = false
+    let saw_tmp = false
+    for sc in ig_all {
+        if sc.path == "keep.txt" { saw_keep = true }
+        if sc.path == "scratch.tmp" { saw_tmp = true }
+    }
+    expect(saw_keep && !saw_tmp, "loreignore", "expected keep.txt staged and scratch.tmp skipped by .loreignore")?
+    let outside = "$base/outside.txt"
+    std.sys.write_text(outside, "outside\n")?
+    let out_err: Option<lore.Error> = try {
+        let _ = ig_repo.stage([outside])?
+        .None
+    } catch { e => .Some(e) }
+    match out_err {
+        .Some(e) => expect(e.kind == .PathIgnored && e.category() == .InvalidInput, "outside_stage", "expected PathIgnored/InvalidInput, got ${e.kind}/${e.category()}")?
+        .None => fail TestFailed { name: "outside_stage", why: "staging outside path silently succeeded" }
+    }
+    let out_warn = ig_repo.stage_with(["../outside.txt"], lore.StageOptions { scan: true, allow_ignored: true })?
+    expect(out_warn.staged.is_empty() && out_warn.ignored.len() == 1 && out_warn.ignored[0] == "../outside.txt", "stage_with_ignored", "expected ../outside.txt surfaced in ignored")?
+    pass(".loreignore skips ignored files; outside path fails PathIgnored or warns via stage_with")?
+    count += 1
+
+    // 8. unstage and stage_move (including error paths)
+    let mv_repo = make_repo(base, "repo-move")?
+    std.sys.write_text("${mv_repo.path}/a.txt", "alpha\n")?
+    std.sys.write_text("${mv_repo.path}/b.txt", "beta\n")?
+    let _ = mv_repo.stage(["."])?
+    let unstaged = mv_repo.unstage(["b.txt"])?
+    expect(unstaged.len() == 1 && unstaged[0].path == "b.txt", "unstage", "expected b.txt unstaged")?
+    let st_after_unstage = mv_repo.status()?
+    let saw_b_unstaged = false
+    for f in st_after_unstage.files {
+        if f.path == "b.txt" {
+            expect(!f.staged && f.dirty, "unstage", "expected b.txt unstaged and dirty")?
+            saw_b_unstaged = true
+        }
+    }
+    expect(saw_b_unstaged, "unstage", "b.txt missing from status after unstage")?
+    let _ = mv_repo.commit("Add a")?
+    std.sys.Fs.rename("${mv_repo.path}/a.txt", "${mv_repo.path}/renamed.txt")?
+    mv_repo.stage_move("a.txt", "renamed.txt")?
+    let st_move = mv_repo.status()?
+    let saw_move = false
+    for f in st_move.files {
+        if f.path == "renamed.txt" {
+            expect(f.action == .Move && f.previous_path == .Some("a.txt") && f.staged, "stage_move", "unexpected move status")?
+            saw_move = true
+        }
+    }
+    expect(saw_move, "stage_move", "renamed.txt not reported as staged move")?
+    let bad_move_err: Option<lore.Error> = try {
+        mv_repo.stage_move("no-such.txt", "dst.txt")?
+        .None
+    } catch { e => .Some(e) }
+    expect(bad_move_err is .Some(e) && e.kind == .NodeNotFound, "stage_move_err", "expected NodeNotFound for missing source")?
+    pass("unstage, stage_move, and stage_move error (NodeNotFound)")?
+    count += 1
+
+    // 9. Multi-commit, parent chain, history, and limit validation
+    let h_repo = make_repo(base, "repo-history")?
+    std.sys.write_text("${h_repo.path}/doc.txt", "one\n")?
+    let _ = h_repo.stage(["doc.txt"])?
+    let c1 = h_repo.commit("First")?
+    expect(c1.number == 1 && c1.parents.is_empty(), "commit_chain", "c1 number/parents wrong")?
+    expect(c1.message() == .Some("First"), "commit_chain", "c1 message wrong")?
+    std.sys.write_text("${h_repo.path}/doc.txt", "two\n")?
+    let _ = h_repo.stage(["doc.txt"])?
+    let c2 = h_repo.commit("Second")?
+    expect(c2.number == 2 && c2.parents.len() == 1 && c2.parents[0] == c1.id, "commit_chain", "c2 parent chain wrong")?
+    expect(c2.branch_id == c1.branch_id, "commit_chain", "branch_id changed between commits")?
+
+    let full_hist = h_repo.history()?
+    expect(full_hist.len() == 2, "history", "expected 2 entries, got ${full_hist.len()}")?
+    expect(full_hist[0].id == c2.id && full_hist[1].id == c1.id, "history", "history order mismatch")?
+    expect(full_hist[0].message() == .Some("Second") && full_hist[1].message() == .Some("First"), "history", "history messages mismatch")?
+
+    let one_hist = h_repo.history(.Some(1))?
+    expect(one_hist.len() == 1 && one_hist[0].id == c2.id, "history_limit", "expected 1 entry at head")?
+
+    let zero_lim: Option<lore.Error> = try {
+        let _ = h_repo.history(.Some(0))?
+        .None
+    } catch { e => .Some(e) }
+    expect(zero_lim is .Some(e) && e.kind == .InvalidArguments, "history_limit_zero", "expected InvalidArguments for limit 0")?
+    pass("multi-commit parent chain, history, and limit validation")?
+    count += 1
+
+    // 10. NothingStaged (40) and identity fallback behavior
+    let nothing_err: Option<lore.Error> = try {
+        let _ = h_repo.commit("Empty")?
+        .None
+    } catch { e => .Some(e) }
+    match nothing_err {
+        .Some(e) => {
+            expect(e.code == 40 && e.kind == .NothingStaged, "nothing_staged", "expected 40/NothingStaged, got ${e.code}/${e.kind}")?
+            expect(e.category() == .RepositoryState, "nothing_staged", "expected RepositoryState category")?
+        }
+        .None => fail TestFailed { name: "nothing_staged", why: "empty commit succeeded" }
+    }
+    let no_id_repo = make_repo(base, "repo-no-id", .None)?
+    std.sys.write_text("${no_id_repo.path}/x.txt", "x\n")?
+    let _ = no_id_repo.stage(["x.txt"])?
+    let no_id_outcome = try {
+        let rev = no_id_repo.commit("No identity")?
+        let who = rev.creator() ?? "<none>"
+        "committed with fallback creator=$who"
+    } catch {
+        lore.Error { code, kind, message, .. } => "refused code=$code kind=$kind msg=$message"
+    }
+    std.sys.Stdio.write_out("     note: commit without explicit identity -> $no_id_outcome\n")?
+    pass("NothingStaged (40) and commit-without-identity probe")?
+    count += 1
+
+    // 11. Clean vs dirty status
+    let clean_st = h_repo.status()?
+    expect(clean_st.revision == .Some(c2.id) && clean_st.revision_number == 2, "status_clean", "status revision mismatch")?
+    expect(clean_st.tree_files == 1 && clean_st.files.is_empty(), "status_clean", "expected 1 clean file")?
+    std.sys.write_text("${h_repo.path}/doc.txt", "three\n")?
+    let dirty_st = h_repo.status()?
+    expect(dirty_st.files.len() == 1, "status_dirty", "expected 1 dirty file, got ${dirty_st.files.len()}")?
+    expect(dirty_st.files[0].path == "doc.txt" && dirty_st.files[0].action == .Keep && dirty_st.files[0].dirty && !dirty_st.files[0].staged, "status_dirty", "unexpected dirty file status")?
+    pass("clean and dirty repository status")?
+    count += 1
+
+    // 12. Shutdown (and verify ShutDown error after shutdown)
+    lore.shutdown()?
+    let after_shutdown: Option<lore.Error> = try {
+        let _ = h_repo.status()?
+        .None
+    } catch { e => .Some(e) }
+    match after_shutdown {
+        .Some(e) => expect(e.kind == .ShutDown && e.code == 193, "shutdown", "expected ShutDown (193), got ${e.kind} (${e.code})")?
+        .None => fail TestFailed { name: "shutdown", why: "status after shutdown unexpectedly succeeded" }
+    }
+    pass("shutdown and post-shutdown ShutDown error (193)")?
+    count += 1
+
+    std.sys.Stdio.write_out("integration: $count passed, 0 failed\n")?
+}

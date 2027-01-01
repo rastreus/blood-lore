@@ -1,0 +1,100 @@
+/// Internal helpers for marshaling arguments into Lore and resolving repository paths.
+namespace lore
+
+priv fn to_text(s: str) -> Text needs { std.mem.Arena } fails { Error } {
+    Text.of(s) catch {
+        std.Malformed { .. } => fail invalid_arguments("string contains an embedded NUL byte")
+    }
+}
+
+priv fn to_optional_text(s: Option<str>) -> Text needs { std.mem.Arena } fails { Error } {
+    match s {
+        .Some(value) => to_text(value)?
+        .None => Text {}
+    }
+}
+
+/// A heap-allocated array of `lore_string_t` values kept stationary for the duration of a start call.
+priv linear struct TextArray {
+    priv at: u64
+    priv count: u64
+}
+
+priv fn text_array_from_vec(items: Vec<str>) -> TextArray needs { std.mem.Arena, Sys } fails { Error } {
+    if items.is_empty() {
+        return TextArray { at: 0, count: 0 }
+    }
+    let texts: Vec<Text> = Vec.with_capacity(items.len())
+    for item in items {
+        texts.push(to_text(item)?)
+    }
+    let count = texts.len()
+    let byte_len = count * 16
+    let ptr = Sys.calloc(count, 16)
+    if ptr == 0 {
+        fail internal_error("out of memory allocating lore string array")
+    }
+    let _ = Sys.fill(ptr, texts, byte_len)
+    TextArray { at: ptr, count }
+}
+
+priv fn text_array_as_texts(a: TextArray) -> Texts {
+    Texts { at: a.at, count: a.count }
+}
+
+priv fn text_array_release(move a: TextArray) needs { Sys } {
+    let TextArray { at, count: _ } = move a
+    if at != 0 {
+        Sys.free(at)
+    }
+}
+
+priv fn current_directory() -> str needs { Sys } fails { Error } {
+    let size: u64 = 1024
+    while size <= 65536 {
+        let buf: Vec<u8> = Vec.filled(size, 0)
+        if Sys.getcwd(mut buf) != 0 {
+            let end: u64 = 0
+            while end < buf.len() && buf[end] != 0 {
+                end += 1
+            }
+            return std.text.from_utf8_slice(buf[0..end]) catch {
+                std.Malformed { at } => fail internal_error("working directory is not valid UTF-8 at byte $at")
+            }
+        }
+        size = size * 2
+    }
+    fail internal_error("failed to determine current working directory")
+}
+
+/// Resolves `path` against the process working directory if relative and normalizes `.`/`..`.
+priv fn absolute_path(path: str) -> str needs { Sys } fails { Error } {
+    if path.is_empty() {
+        fail invalid_arguments("repository path must not be empty")
+    }
+    if std.path.is_abs(path) {
+        std.path.normalize(path)
+    } else {
+        let cwd = current_directory()?
+        std.path.normalize(std.path.join(cwd, path))
+    }
+}
+
+/// Builds zero-initialized global arguments with both `repository_path` and `working_directory`
+/// pinned to `path` so relative file paths never resolve against the caller's process cwd.
+priv fn build_globals(path: str, config: Repository.Config, force_offline: bool = false) -> Globals needs { std.mem.Arena } fails { Error } {
+    let repo_text = to_text(path)?
+    let offline_flag: u8 = if config.offline || force_offline { 1 } else { 0 }
+    let max_conn: u32 = match config.max_connections {
+        .Some(n) => n
+        .None => 0
+    }
+    Globals {
+        repository_path: repo_text
+        working_directory: repo_text
+        identity: to_optional_text(config.identity)?
+        offline: offline_flag
+        max_connections: max_conn
+        ..Globals {}
+    }
+}

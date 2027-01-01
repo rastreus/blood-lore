@@ -1,0 +1,219 @@
+/// Errors reported by Lore or enforced by the Blood binding layer.
+namespace lore
+
+/// A source location inside Lore that an error passed through.
+///
+/// Release builds of Lore may report an empty trace.
+@derive(Eq)
+pub struct Error.TraceLocation {
+    pub file: str
+    pub line: u32
+    pub column: u32
+    pub context: str
+}
+
+/// Broad range of Lore error codes, matching the error registry in `lore.h`.
+@derive(Eq, Copy, Show)
+pub enum Error.Category {
+    InvalidInput,
+    Authentication,
+    Connectivity,
+    RepositoryState,
+    AlreadyExists,
+    NotFound,
+    Configuration,
+    ResourceLimit,
+    Lifecycle,
+    Other,
+}
+
+/// Maps a raw `lore_error_code_t` value to its registry range.
+pub fn Error.Category.from_code(code: i32) -> Error.Category {
+    match code {
+        c if c >= 3 && c <= 15 => .InvalidInput
+        c if c >= 16 && c <= 27 => .Authentication
+        c if c >= 28 && c <= 39 => .Connectivity
+        c if c >= 40 && c <= 55 => .RepositoryState
+        c if c >= 56 && c <= 63 => .AlreadyExists
+        c if c >= 79 && c <= 99 => .NotFound
+        c if c >= 110 && c <= 117 => .Configuration
+        c if c >= 118 && c <= 125 => .ResourceLimit
+        c if c >= 193 && c <= 200 => .Lifecycle
+        _ => .Other
+    }
+}
+
+/// Named Lore error codes and binding-level failure kinds.
+///
+/// `Error.code` always keeps the exact numeric code from Lore so future or
+/// unnamed codes are preserved without loss.
+@derive(Eq, Copy, Show)
+pub enum Error.Kind {
+    Internal,
+    InvalidArguments,
+    InvalidPath,
+    NotALink,
+    NotSupported,
+    NotAuthenticated,
+    NotAuthorized,
+    Disconnected,
+    NotConnected,
+    Maintenance,
+    SlowDown,
+    ServiceUnavailable,
+    Cancelled,
+    NothingStaged,
+    BranchAdvanced,
+    Divergent,
+    Conflict,
+    LocalModifications,
+    LockNotOwned,
+    IdenticalMetadata,
+    DeleteProtected,
+    DeleteCurrent,
+    DeleteDefault,
+    MountsBusy,
+    AlreadyLinked,
+    BranchAlreadyExists,
+    RepositoryAlreadyExists,
+    AlreadyExists,
+    NotFound,
+    AddressNotFound,
+    FileNotFound,
+    NodeNotFound,
+    LayerNotFound,
+    BranchNotFound,
+    RevisionNotFound,
+    RepositoryNotFound,
+    SharedStoreNotFound,
+    LockNotFound,
+    MissingIdentity,
+    NoRemote,
+    ShutDown,
+    CallsStillRunning,
+    PathIgnored,
+    Other,
+}
+
+/// Maps a raw `lore_error_code_t` value to its named `Error.Kind`.
+pub fn Error.Kind.from_code(code: i32) -> Error.Kind {
+    match code {
+        LORE_ERROR_CODE_INTERNAL => .Internal
+        LORE_ERROR_CODE_INVALID_ARGUMENTS => .InvalidArguments
+        LORE_ERROR_CODE_INVALID_PATH => .InvalidPath
+        LORE_ERROR_CODE_NOT_A_LINK => .NotALink
+        LORE_ERROR_CODE_NOT_SUPPORTED => .NotSupported
+        LORE_ERROR_CODE_NOT_AUTHENTICATED => .NotAuthenticated
+        LORE_ERROR_CODE_NOT_AUTHORIZED => .NotAuthorized
+        LORE_ERROR_CODE_DISCONNECTED => .Disconnected
+        LORE_ERROR_CODE_NOT_CONNECTED => .NotConnected
+        LORE_ERROR_CODE_MAINTENANCE => .Maintenance
+        LORE_ERROR_CODE_SLOW_DOWN => .SlowDown
+        LORE_ERROR_CODE_SERVICE_UNAVAILABLE => .ServiceUnavailable
+        LORE_ERROR_CODE_CANCELLED => .Cancelled
+        LORE_ERROR_CODE_NOTHING_STAGED => .NothingStaged
+        LORE_ERROR_CODE_BRANCH_ADVANCED => .BranchAdvanced
+        LORE_ERROR_CODE_DIVERGENT => .Divergent
+        LORE_ERROR_CODE_CONFLICT => .Conflict
+        LORE_ERROR_CODE_LOCAL_MODIFICATIONS => .LocalModifications
+        LORE_ERROR_CODE_LOCK_NOT_OWNED => .LockNotOwned
+        LORE_ERROR_CODE_IDENTICAL_METADATA => .IdenticalMetadata
+        LORE_ERROR_CODE_DELETE_PROTECTED => .DeleteProtected
+        LORE_ERROR_CODE_DELETE_CURRENT => .DeleteCurrent
+        LORE_ERROR_CODE_DELETE_DEFAULT => .DeleteDefault
+        LORE_ERROR_CODE_MOUNTS_BUSY => .MountsBusy
+        LORE_ERROR_CODE_ALREADY_LINKED => .AlreadyLinked
+        LORE_ERROR_CODE_BRANCH_ALREADY_EXISTS => .BranchAlreadyExists
+        LORE_ERROR_CODE_REPOSITORY_ALREADY_EXISTS => .RepositoryAlreadyExists
+        LORE_ERROR_CODE_ALREADY_EXISTS => .AlreadyExists
+        LORE_ERROR_CODE_NOT_FOUND => .NotFound
+        LORE_ERROR_CODE_ADDRESS_NOT_FOUND => .AddressNotFound
+        LORE_ERROR_CODE_FILE_NOT_FOUND => .FileNotFound
+        LORE_ERROR_CODE_NODE_NOT_FOUND => .NodeNotFound
+        LORE_ERROR_CODE_LAYER_NOT_FOUND => .LayerNotFound
+        LORE_ERROR_CODE_BRANCH_NOT_FOUND => .BranchNotFound
+        LORE_ERROR_CODE_REVISION_NOT_FOUND => .RevisionNotFound
+        LORE_ERROR_CODE_REPOSITORY_NOT_FOUND => .RepositoryNotFound
+        LORE_ERROR_CODE_SHARED_STORE_NOT_FOUND => .SharedStoreNotFound
+        LORE_ERROR_CODE_LOCK_NOT_FOUND => .LockNotFound
+        LORE_ERROR_CODE_MISSING_IDENTITY => .MissingIdentity
+        LORE_ERROR_CODE_NO_REMOTE => .NoRemote
+        LORE_ERROR_CODE_SHUT_DOWN => .ShutDown
+        LORE_ERROR_CODE_CALLS_STILL_RUNNING => .CallsStillRunning
+        _ => .Other
+    }
+}
+
+/// A Lore failure with its raw numeric code, classified kind, message, and trace.
+@derive(Eq)
+pub struct Error {
+    pub code: i32
+    pub kind: Error.Kind
+    pub message: str
+    pub trace: Vec<Error.TraceLocation>
+}
+
+pub fn Error.from_code(code: i32, message: str = "") -> Error {
+    Error {
+        code
+        kind: Error.Kind.from_code(code)
+        message: message.clone()
+        trace: []
+    }
+}
+
+pub fn Error.with_trace(code: i32, message: str, move trace: Vec<Error.TraceLocation>) -> Error {
+    Error {
+        code
+        kind: Error.Kind.from_code(code)
+        message: message.clone()
+        trace
+    }
+}
+
+pub fn Error.category(e: Error) -> Error.Category {
+    if e.kind == .PathIgnored {
+        return .InvalidInput
+    }
+    Error.Category.from_code(e.code)
+}
+
+priv fn invalid_arguments(message: str) -> Error {
+    Error.from_code(LORE_ERROR_CODE_INVALID_ARGUMENTS, message)
+}
+
+priv fn internal_error(message: str) -> Error {
+    Error.from_code(LORE_ERROR_CODE_INTERNAL, message)
+}
+
+priv fn path_ignored_error(paths: Vec<str>) -> Error {
+    let joined = std.text.join(paths, ", ")
+    Error {
+        code: LORE_ERROR_CODE_NONE
+        kind: .PathIgnored
+        message: "Lore ignored path(s): $joined"
+        trace: []
+    }
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut s: str) {
+        if e.kind == .PathIgnored {
+            if e.message.is_empty() {
+                s.push("Lore ignored one or more paths")
+            } else {
+                s.push(e.message)
+            }
+        } else if e.message.is_empty() {
+            s.push("Lore operation failed with code ${e.code}")
+        } else {
+            s.push("Lore error ${e.code}: ${e.message}")
+        }
+        for loc in e.trace {
+            s.push("\n    at ${loc.file}:${loc.line}:${loc.column}")
+            if !loc.context.is_empty() {
+                s.push(" (${loc.context})")
+            }
+        }
+    }
+}

@@ -1,0 +1,100 @@
+namespace lore
+
+test "error kinds match named Lore error codes" {
+    assert Error.Kind.from_code(-1) == .Internal
+    assert Error.Kind.from_code(3) == .InvalidArguments
+    assert Error.Kind.from_code(4) == .InvalidPath
+    assert Error.Kind.from_code(6) == .NotALink
+    assert Error.Kind.from_code(9) == .NotSupported
+    assert Error.Kind.from_code(16) == .NotAuthenticated
+    assert Error.Kind.from_code(17) == .NotAuthorized
+    assert Error.Kind.from_code(28) == .Disconnected
+    assert Error.Kind.from_code(29) == .NotConnected
+    assert Error.Kind.from_code(30) == .Maintenance
+    assert Error.Kind.from_code(31) == .SlowDown
+    assert Error.Kind.from_code(32) == .ServiceUnavailable
+    assert Error.Kind.from_code(33) == .Cancelled
+    assert Error.Kind.from_code(40) == .NothingStaged
+    assert Error.Kind.from_code(41) == .BranchAdvanced
+    assert Error.Kind.from_code(42) == .Divergent
+    assert Error.Kind.from_code(43) == .Conflict
+    assert Error.Kind.from_code(44) == .LocalModifications
+    assert Error.Kind.from_code(45) == .LockNotOwned
+    assert Error.Kind.from_code(46) == .IdenticalMetadata
+    assert Error.Kind.from_code(47) == .DeleteProtected
+    assert Error.Kind.from_code(48) == .DeleteCurrent
+    assert Error.Kind.from_code(49) == .DeleteDefault
+    assert Error.Kind.from_code(51) == .MountsBusy
+    assert Error.Kind.from_code(56) == .AlreadyLinked
+    assert Error.Kind.from_code(57) == .BranchAlreadyExists
+    assert Error.Kind.from_code(58) == .RepositoryAlreadyExists
+    assert Error.Kind.from_code(59) == .AlreadyExists
+    assert Error.Kind.from_code(79) == .NotFound
+    assert Error.Kind.from_code(80) == .AddressNotFound
+    assert Error.Kind.from_code(82) == .FileNotFound
+    assert Error.Kind.from_code(83) == .NodeNotFound
+    assert Error.Kind.from_code(86) == .LayerNotFound
+    assert Error.Kind.from_code(87) == .BranchNotFound
+    assert Error.Kind.from_code(88) == .RevisionNotFound
+    assert Error.Kind.from_code(89) == .RepositoryNotFound
+    assert Error.Kind.from_code(90) == .SharedStoreNotFound
+    assert Error.Kind.from_code(91) == .LockNotFound
+    assert Error.Kind.from_code(110) == .MissingIdentity
+    assert Error.Kind.from_code(111) == .NoRemote
+    assert Error.Kind.from_code(193) == .ShutDown
+    assert Error.Kind.from_code(194) == .CallsStillRunning
+}
+
+test "error categories follow Lore code ranges" {
+    assert Error.Category.from_code(-1) == .Other
+    assert Error.Category.from_code(3) == .InvalidInput
+    assert Error.Category.from_code(15) == .InvalidInput
+    assert Error.Category.from_code(16) == .Authentication
+    assert Error.Category.from_code(27) == .Authentication
+    assert Error.Category.from_code(28) == .Connectivity
+    assert Error.Category.from_code(39) == .Connectivity
+    assert Error.Category.from_code(40) == .RepositoryState
+    assert Error.Category.from_code(55) == .RepositoryState
+    assert Error.Category.from_code(56) == .AlreadyExists
+    assert Error.Category.from_code(63) == .AlreadyExists
+    assert Error.Category.from_code(79) == .NotFound
+    assert Error.Category.from_code(99) == .NotFound
+    assert Error.Category.from_code(110) == .Configuration
+    assert Error.Category.from_code(117) == .Configuration
+    assert Error.Category.from_code(118) == .ResourceLimit
+    assert Error.Category.from_code(125) == .ResourceLimit
+    assert Error.Category.from_code(193) == .Lifecycle
+    assert Error.Category.from_code(200) == .Lifecycle
+    assert Error.Category.from_code(999) == .Other
+}
+
+test "unknown future error codes keep their numeric code" {
+    let err = Error.from_code(777, "future code")
+    assert err.code == 777
+    assert err.kind == .Other
+    assert err.category() == .Other
+    assert err.message == "future code"
+}
+
+test "path ignored error reports InvalidInput category and lists paths" {
+    let err = path_ignored_error(["missing.txt", "ignored.bin"])
+    assert err.code == 0
+    assert err.kind == .PathIgnored
+    assert err.category() == .InvalidInput
+    assert std.text.show(err) == "Lore ignored path(s): missing.txt, ignored.bin"
+}
+
+test "error Show formatting covers message, empty message, and trace" {
+    let simple = Error.from_code(40, "Nothing staged for commit")
+    assert std.text.show(simple) == "Lore error 40: Nothing staged for commit"
+
+    let bare = Error.from_code(89)
+    assert std.text.show(bare) == "Lore operation failed with code 89"
+
+    let trace: Vec<Error.TraceLocation> = [
+        Error.TraceLocation { file: "src/commit.rs", line: 42, column: 7, context: "commit" },
+        Error.TraceLocation { file: "src/api.rs", line: 10, column: 1, context: "" },
+    ]
+    let detailed = Error.with_trace(40, "Nothing staged", move trace)
+    assert std.text.show(detailed) == "Lore error 40: Nothing staged\n    at src/commit.rs:42:7 (commit)\n    at src/api.rs:10:1"
+}
