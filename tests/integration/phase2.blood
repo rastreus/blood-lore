@@ -181,6 +181,22 @@ priv fn check_phase2(base: str) needs { std.sys.Fs, std.sys.Stdio, lore.Capi, lo
     expect(lookdev_rev.revision.parents == [b2.revision.id], "p2_lookdev_parent", "expected lookdev parent == r2")?
     expect(repo.read_file("renders/lookdev/note.txt", .Some(lore.RevisionSpecifier.id(lookdev_rev.revision.id)))? == std.bytes.of_str("warm"), "p2_lookdev_bytes", "lookdev bytes mismatch")?
 
+    // 5b. Replacing a file with a directory and deleting a directory while adding a file under the same name.
+    let rep_repo = make_repo(base, "repo-phase2-replace")?
+    let _ = rep_repo.commit_batch(
+        "Seed file and dir",
+        [lore.BatchFile.text("slot", "old file"), lore.BatchFile.text("pack/old.txt", "stale")],
+        lore.BatchOptions { base: .Empty },
+    )?
+    let swapped = rep_repo.commit_batch(
+        "Swap file->dir and replace dir",
+        [lore.BatchFile.text("slot/inside.txt", "now dir"), lore.BatchFile.text("pack/new.txt", "fresh")],
+        lore.BatchOptions { base: .Current, deletes: ["slot", "pack"] },
+    )?
+    let sw_spec = lore.RevisionSpecifier.id(swapped.revision.id)
+    expect(rep_repo.read_file("slot/inside.txt", .Some(sw_spec.clone()))? == std.bytes.of_str("now dir"), "p2_swap_file_to_dir", "slot/inside.txt mismatch")?
+    expect(rep_repo.read_file("pack/new.txt", .Some(sw_spec))? == std.bytes.of_str("fresh"), "p2_replace_dir", "pack/new.txt mismatch")?
+
     // 6. Staged provenance + native Lore dependency graph + absent provenance returns None.
     let srepo = make_repo(base, "repo-phase2-staged")?
     std.sys.Fs.make_dir_all("${srepo.path}/scenes")?

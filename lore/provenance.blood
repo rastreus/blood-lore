@@ -269,11 +269,17 @@ pub fn Provenance.from_metadata(values: Map<str, MetadataValue>) -> Option<Prove
     let output_hash = opt_prov_hash(values, PROV_OUTPUT_HASH)?
     let output_address = opt_prov_address(values, PROV_OUTPUT_ADDRESS)?
     let input_count = opt_prov_u64(values, PROV_INPUT_COUNT)? ?? 0
+    if input_count > values.len() {
+        fail invalid_arguments("provenance.input_count ($input_count) exceeds metadata entries (${values.len()})")
+    }
     let inputs: Vec<ProvenanceInput> = Vec.with_capacity(input_count)
     for i in 0..input_count {
         let base = "${PROV_PREFIX}input.$i"
         let path = req_prov_str(values, "$base.path")?
         let tag_count = opt_prov_u64(values, "$base.tag_count")? ?? 0
+        if tag_count > values.len() {
+            fail invalid_arguments("$base.tag_count ($tag_count) exceeds metadata entries (${values.len()})")
+        }
         let tags: Vec<str> = Vec.with_capacity(tag_count)
         for j in 0..tag_count {
             tags.push(req_prov_str(values, "$base.tag.$j")?)

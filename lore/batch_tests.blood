@@ -101,3 +101,57 @@ test "BatchCommitResult.file finds committed entries by normalized path" {
     assert res.file("missing.ppm") is .None
     assert res.file("../bad.ppm") is .None
 }
+
+test "validate_batch_inputs rejects ancestor/descendant path conflicts in both orders" {
+    let e1: Option<Error> = try {
+        let _ = validate_batch_inputs([BatchFile.text("a", "1"), BatchFile.text("a/b.txt", "2")], [])?
+        .None
+    } catch { e => .Some(e) }
+    assert e1 is .Some(e) && e.kind == .InvalidArguments
+
+    let e2: Option<Error> = try {
+        let _ = validate_batch_inputs([BatchFile.text("a/b/c.txt", "1"), BatchFile.text("a/b", "2")], [])?
+        .None
+    } catch { e => .Some(e) }
+    assert e2 is .Some(e) && e.kind == .InvalidArguments
+}
+
+priv fn draw_safe_segment(mut t: std.Tape) -> str {
+    let alphabet: Vec<str> = ["a", "b", "c", "0", "1", "_", "-", "."]
+    let n = t.uint_span(1, 6)
+    let out = ""
+    for _ in 0..n {
+        out.push(alphabet[t.pick(alphabet.len())])
+    }
+    if out == "." || out == ".." { "seg" } else { out }
+}
+
+test "normalize_batch_path and split_batch_path round-trip valid paths and reject injected faults" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let count = t.uint_span(1, 5)
+    let segs: Vec<str> = Vec.with_capacity(count)
+    for _ in 0..count {
+        segs.push(draw_safe_segment(mut t))
+    }
+    let path = std.text.join(segs, "/")
+    let norm = normalize_batch_path(path)?
+    assert norm == path
+    assert normalize_batch_path(norm)? == norm
+    let (dirs, leaf) = split_batch_path(norm)
+    assert dirs.len() + 1 == segs.len()
+    let rebuilt = if dirs.is_empty() { leaf.clone() } else { "${std.text.join(dirs, "/")}/$leaf" }
+    assert rebuilt == norm
+
+    let fault = t.pick(7)
+    let bad = match fault {
+        0 => "/$path"
+        1 => "$path/"
+        2 => "$path//x"
+        3 => "$path/./x"
+        4 => "$path/../x"
+        5 => "$path\\x"
+        _ => "$path\0x"
+    }
+    let res: Option<Error> = try { let _ = normalize_batch_path(bad)?; .None } catch { e => .Some(e) }
+    assert res is .Some(e) && e.kind == .InvalidArguments
+}

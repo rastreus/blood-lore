@@ -113,6 +113,15 @@ pub fn normalize_batch_path(path: str) -> str fails { Error } {
     path.clone()
 }
 
+priv fn is_covered_by_delete(path: str, deleted: Vec<str>) -> bool {
+    for d in deleted {
+        if path == d || path.starts_with("$d/") {
+            return true
+        }
+    }
+    false
+}
+
 priv fn split_batch_path(clean_path: str) -> (Vec<str>, str) {
     let parts = clean_path.split("/")
     if parts.len() <= 1 {
@@ -138,6 +147,17 @@ priv fn validate_batch_inputs(files: Vec<BatchFile>, deletes: Vec<str>) -> (Vec<
         }
         check_tree_mode(files[i].mode)?
         clean_files.push(move p)
+    }
+    // Reject ancestor/descendant file path conflicts (e.g. "a" and "a/b") before touching ContentStore.
+    for p in clean_files {
+        let (dirs, _) = split_batch_path(p)
+        let prefix = ""
+        for seg in dirs {
+            prefix = if prefix.is_empty() { seg.clone() } else { "$prefix/$seg" }
+            if seen_files.contains(prefix) {
+                fail invalid_arguments("batch file path '$p' conflicts with file '$prefix'")
+            }
+        }
     }
     let seen_deletes = std.Set.new<str>()
     let clean_deletes: Vec<str> = Vec.with_capacity(deletes.len())
@@ -311,6 +331,9 @@ pub fn Repository.commit_batch(repo: Repository, message: str, files: Vec<BatchF
                 }
                 del_ids.push(node.id)
             }
+            if !del_ids.is_empty() {
+                let _ = tree.delete(del_ids)?
+            }
 
             let dir_cache = Map.new<str, Tree.Parent>()
             dir_cache.insert("", .Node(Tree.NodeId.root()))
@@ -323,7 +346,12 @@ pub fn Repository.commit_batch(repo: Repository, message: str, files: Vec<BatchF
                 let size = files[i].bytes.len()
                 let mode = files[i].mode
                 let addr = puts[i].address
-                match tree.lookup(path)? {
+                let existing_node: Option<Tree.Node> = if is_covered_by_delete(path, clean_deletes) {
+                    .None
+                } else {
+                    tree.lookup(path)?
+                }
+                match existing_node {
                     .Some(existing) => {
                         if existing.kind != .Some(.File) {
                             fail invalid_arguments("cannot overwrite non-file node at '$path'")
@@ -341,7 +369,12 @@ pub fn Repository.commit_batch(repo: Repository, message: str, files: Vec<BatchF
                             match dir_cache.get_cloned(prefix) {
                                 .Some(cached) => parent = cached
                                 .None => {
-                                    match tree.lookup(prefix)? {
+                                    let existing_dir_opt: Option<Tree.Node> = if is_covered_by_delete(prefix, clean_deletes) {
+                                        .None
+                                    } else {
+                                        tree.lookup(prefix)?
+                                    }
+                                    match existing_dir_opt {
                                         .Some(existing_dir) => {
                                             if existing_dir.kind != .Some(.Directory) {
                                                 fail invalid_arguments("path prefix '$prefix' is not a directory")
@@ -366,9 +399,6 @@ pub fn Repository.commit_batch(repo: Repository, message: str, files: Vec<BatchF
                 }
             }
 
-            if !del_ids.is_empty() {
-                let _ = tree.delete(del_ids)?
-            }
             let added_ids = if !to_add.is_empty() { tree.add(to_add)? } else { [] }
             if !to_modify.is_empty() {
                 tree.modify(to_modify)?

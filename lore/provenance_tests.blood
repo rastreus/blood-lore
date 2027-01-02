@@ -142,3 +142,96 @@ test "Provenance validation and file-metadata Binary/Address refusal" {
     let e9: Option<Error> = try { let _ = Provenance.from_metadata(bad_dec)?; .None } catch { e => .Some(e) }
     assert e9 is .Some(e) && e.kind == .InvalidArguments
 }
+
+test "Provenance.from_metadata rejects absurd input_count and tag_count without OOM" {
+    let bad_inputs = Map.new<str, MetadataValue>()
+    bad_inputs.insert("provenance.schema", .Number(PROVENANCE_SCHEMA_VERSION))
+    bad_inputs.insert("provenance.output", .String("a.bin"))
+    bad_inputs.insert("provenance.generator", .String("g"))
+    bad_inputs.insert("provenance.input_count", .Number(1000000000000))
+    let e1: Option<Error> = try { let _ = Provenance.from_metadata(bad_inputs)?; .None } catch { e => .Some(e) }
+    assert e1 is .Some(e) && e.kind == .InvalidArguments && e.message.contains("exceeds")
+
+    let bad_tags = Map.new<str, MetadataValue>()
+    bad_tags.insert("provenance.schema", .Number(PROVENANCE_SCHEMA_VERSION))
+    bad_tags.insert("provenance.output", .String("a.bin"))
+    bad_tags.insert("provenance.generator", .String("g"))
+    bad_tags.insert("provenance.input_count", .Number(1))
+    bad_tags.insert("provenance.input.0.path", .String("src.bin"))
+    bad_tags.insert("provenance.input.0.tag_count", .Number(1000000000000))
+    let e2: Option<Error> = try { let _ = Provenance.from_metadata(bad_tags)?; .None } catch { e => .Some(e) }
+    assert e2 is .Some(e) && e.kind == .InvalidArguments && e.message.contains("exceeds")
+}
+
+priv fn draw_nonempty_ascii(mut t: std.Tape) -> str {
+    let parts: Vec<str> = ["alpha", "beta", "shot_01", "stem-2", "v1.0", "render", "mix"]
+    let a = parts[t.pick(parts.len())]
+    let b = t.uint_span(0, 99)
+    "${a}_$b"
+}
+
+priv fn draw_bytes32(mut t: std.Tape) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = t.pick(256).to_u8() }
+    out
+}
+
+priv fn draw_bytes16(mut t: std.Tape) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16 { out[i] = t.pick(256).to_u8() }
+    out
+}
+
+test "Provenance round-trips arbitrary records through file and tree metadata" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let inp_count = t.uint_span(0, 3)
+    let inputs: Vec<ProvenanceInput> = Vec.with_capacity(inp_count)
+    for i in 0..inp_count {
+        let tag_count = t.uint_span(0, 3)
+        let tags: Vec<str> = Vec.with_capacity(tag_count)
+        for _ in 0..tag_count { tags.push(draw_nonempty_ascii(mut t)) }
+        let addr: Option<ContentAddress> = if t.bool() {
+            .Some(ContentAddress { hash: draw_bytes32(mut t), context: draw_bytes16(mut t) })
+        } else { .None }
+        let rev: Option<RevisionId> = if t.bool() {
+            .Some(RevisionId.from_bytes(draw_bytes32(mut t))?)
+        } else { .None }
+        inputs.push(ProvenanceInput { path: "in/$i/${draw_nonempty_ascii(mut t)}", tags, address: addr, revision: rev })
+    }
+    let extra = Map.new<str, MetadataValue>()
+    let extra_n = t.uint_span(0, 3)
+    for i in 0..extra_n {
+        let k = "k_$i"
+        let v: MetadataValue = match t.pick(5) {
+            0 => .String(draw_nonempty_ascii(mut t))
+            1 => .Number(t.uint_span(0, 100000))
+            2 => .Bool(t.bool())
+            3 => .Hash(draw_bytes32(mut t))
+            _ => .Context(draw_bytes16(mut t))
+        }
+        extra.insert(k, move v)
+    }
+    let record = Provenance {
+        output: "out/${draw_nonempty_ascii(mut t)}.bin"
+        generator: draw_nonempty_ascii(mut t)
+        generator_version: if t.bool() { .Some(draw_nonempty_ascii(mut t)) } else { .None }
+        project: if t.bool() { .Some(draw_nonempty_ascii(mut t)) } else { .None }
+        seed: if t.bool() { .Some(t.uint_span(0, 1000000)) } else { .None }
+        settings: if t.bool() { .Some(draw_nonempty_ascii(mut t)) } else { .None }
+        source_revision: if t.bool() { .Some(RevisionId.from_bytes(draw_bytes32(mut t))?) } else { .None }
+        output_hash: if t.bool() { .Some(draw_bytes32(mut t)) } else { .None }
+        output_address: if t.bool() {
+            .Some(ContentAddress { hash: draw_bytes32(mut t), context: draw_bytes16(mut t) })
+        } else { .None }
+        inputs
+        extra
+    }
+
+    let file_meta = record.to_file_metadata()?
+    file_meta.insert("message", .String("unrelated"))
+    assert Provenance.from_metadata(file_meta)? == .Some(record.clone())
+
+    let tree_meta = record.to_tree_metadata()?
+    tree_meta.insert("created-by", .String("artist@invalid"))
+    assert Provenance.from_metadata(tree_meta)? == .Some(record.clone())
+}
