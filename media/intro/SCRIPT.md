@@ -20,4 +20,4 @@ Bookend: the drip, `f0` to `f125`.
 
 Bookend: the drip again, the same 126 frames.
 
-The figures in 5 are Mattt's trial of Lore against Git LFS, as the README reports it.
+The figures in 5 are Mattt's trial of Lore against Git LFS, from his lore-swift announcement post (https://x.com/mattt/status/2116159688052208052).
