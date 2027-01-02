@@ -34,7 +34,7 @@ Blood 0.0.30 bindings for Lore 0.16.0. Read [docs/SPIKE.md](docs/SPIKE.md) and [
 - `spike/` + `spike.sh` — Phase 0 spike (kept intact as a smoke test).
 - `skill/SKILL.md` — agent skill for consuming `blood-lore` in downstream Blood projects.
 - `docs/SPIKE.md`, `docs/PHASE1.md` — architecture, verified Lore behaviors, API notes, and slice handoffs.
-- `docs/index.html`, `site.css`, `site.js`, `llms.txt`, `blood-lore-intro.mp4` (the hosted copy of the film in `media/intro/`) and its poster `blood-lore-intro.png`, `card.png`, `logo.svg` (dark backgrounds), `logo-light.svg`, `favicon.svg` — the GitHub Pages site, served from `main` `/docs` with no build step. Its code blocks must compile, as must the ones in `README.md` and `skill/SKILL.md`.
+- `docs/index.html`, `site.css`, `site.js`, `llms.txt`, `blood-lore-intro.mp4` (the hosted copy of the film in `media/intro/`) and its poster `blood-lore-intro.png`, `card.png`, `logo.svg` (dark backgrounds), `logo-light.svg`, `favicon.svg` — the GitHub Pages site, served from `main` `/docs` with no build step. Pages serves every file with `max-age=600`, and a reload can take new HTML with the old cached stylesheet, so when `site.css` changes, set its `?v=` in `index.html` to the first 8 digits of `shasum -a 256 docs/site.css`. Its code blocks must compile, as must the ones in `README.md` and `skill/SKILL.md`.
 - `fetch-lore.sh` — downloads, verifies, repacks into `build/`, and installs `lore/vendor/`.
 - `build/` — ignored outputs, repacked archive, and scratch directories.
 

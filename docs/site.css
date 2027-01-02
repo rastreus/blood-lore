@@ -26,10 +26,10 @@ mark { padding: 0 .2em; white-space: nowrap; color: #fff; background: var(--red)
 
 .film {
   display: block;
-  width: 100%;
+  width: calc(100% - 21rem); /* as wide as the text column: the page less the 17rem label and 4rem gap */
   height: auto;
   aspect-ratio: 16 / 9;
-  margin-block: clamp(1.25rem, 4vh, 2.5rem);
+  margin: clamp(1.25rem, 4vh, 2.5rem) auto;
   mix-blend-mode: lighten; /* browsers decode the film's ground a shade darker than the page */
 }
 
@@ -66,14 +66,6 @@ h3 + pre, h3 + .code { margin-top: .6rem; }
 .lead { font-size: 1.25rem; line-height: 1.5; }
 code { color: var(--ink); font: inherit; }
 
-table { width: 100%; margin-top: 2.2rem; border-collapse: collapse; }
-caption { padding-bottom: .8rem; text-align: left; }
-th { font-weight: 400; text-align: left; }
-thead th, tbody td { text-align: right; white-space: nowrap; }
-tbody th, tbody td { padding-block: .9rem; border-top: 1px solid var(--line); vertical-align: top; color: var(--ink); }
-tbody td { padding-left: 1.5rem; }
-small { display: block; color: var(--soft); font-size: .85rem; }
-
 pre {
   position: relative;
   padding: 1.2rem 1.3rem;
@@ -107,13 +99,13 @@ section > div > .code + .uses, section > div > .uses + p { margin-top: 2rem; }
 footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); font-size: .85rem; }
 
 @media (max-width: 54rem) {
+  .film { width: min(100%, 41rem); }
   .hero, section { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
   .hero img { width: 10rem; }
   section { padding-block: 3rem; }
 }
 @media (max-width: 36rem) {
   .uses { grid-template-columns: 1fr; gap: 1.5rem; }
-  tbody td { padding-left: .8rem; }
   pre { padding: 1rem; font-size: .8rem; }
   .lead { font-size: 1.1rem; }
 }

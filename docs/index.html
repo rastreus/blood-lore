@@ -10,7 +10,7 @@
   <link rel="canonical" href="https://rastreus.com/blood-lore/">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="alternate" type="text/plain" href="llms.txt" title="blood-lore for agents">
-  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="site.css?v=e04d30fa">
   <meta property="og:type" content="website">
   <meta property="og:title" content="blood-lore: version big files from Blood">
   <meta property="og:description" content="Blood bindings for Lore, the open source version control system for code and large binary assets.">
@@ -24,7 +24,7 @@
 </head>
 <body>
   <main>
-    <video class="film" src="blood-lore-intro.mp4" poster="blood-lore-intro.png" width="1920" height="1080"
+    <video class="film" src="blood-lore-intro.mp4" poster="blood-lore-intro.png" width="656" height="369" style="max-width:100%;height:auto"
       autoplay muted loop playsinline controls preload="metadata"
       aria-label="The blood-lore introduction, a 61 second film in moving type: what Lore is, how it stores big files next to Git LFS, and why to commit them from Blood. A red drop falls into the emblem at the start and the end.">
       <a href="blood-lore-intro.mp4">watch the introduction</a>, 61 seconds.
@@ -95,24 +95,6 @@
           in-memory batch commits, typed provenance helpers,
           file locks, notifications, logins, links, layers, shared stores, service controls and maintenance are typed Blood calls.
           repositories start offline, so you don’t need a server.</p>
-        <p>phase 1 and phase 2 are complete. <a href="https://github.com/rastreus/blood-lore/blob/main/docs/PHASE1.md#phase-2-in-memory-batch-commits-typed-provenance-and-demos">see Phase 2 notes and measured demos</a>, or <a href="https://github.com/rastreus/blood-lore/blob/main/docs/PHASE1.md#phase-1-coverage">coverage and test limits</a>, including what was tested without starting a background service.</p>
-        <table>
-          <caption>Mattt’s trial of Lore against Git LFS, in
-            <a href="https://x.com/mattt/status/2116159688052208052">his numbers</a>.</caption>
-          <thead>
-            <tr><td></td><th scope="col">Lore</th><th scope="col">Git LFS</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">import about 1,300 files, 395 MB <small>size of the Lore store and of .git</small></th>
-              <td><mark>4.8 MiB</mark></td><td>375 MiB</td>
-            </tr>
-            <tr>
-              <th scope="row">five small edits to a 32 MB WAV <small>growth on the server</small></th>
-              <td><mark>1.9 MiB</mark></td><td>155 MiB</td>
-            </tr>
-          </tbody>
-        </table>
       </div>
     </section>
 
