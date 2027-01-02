@@ -254,13 +254,9 @@ To test against a server, place Epic's `loreserver-v0.16.0-aarch64-apple-darwin.
 
 ## Thanks
 
-To **Mattt**, whose [post announcing lore-swift](https://x.com/mattt/status/2116159688052208052) on 30 October 2026 started this project. He was making a videogame with his kids and hit the limits of Git LFS. In his trial, about 1,300 files totaling 395 MB took 4.8 MiB in a Lore store, against 375 MiB for `.git` with LFS. Five small edits to a 32 MB WAV grew the Lore server by 1.9 MiB, against 155 MiB for LFS. The post made Russell consider Lore, and then Lore with Blood.
-
-It also made the case for Lore's provenance: files and revisions can carry typed metadata in immutable history, and files can declare tagged dependencies on each other.
-
-To **[lore-swift](https://github.com/mattt/lore-swift)**, the elder sibling and the model for this port. It covers nearly all of Lore's C API. If you write Swift, use it.
-
-To **Epic Games and everyone who works on [Lore](https://lore.org)**, for building it and releasing it under MIT. And to **the [Blood](https://github.com/anomalyco/blood) team**, for a language that can call it without a line of C.
+- [lore-swift](https://github.com/mattt/lore-swift) by Mattt — the model for this port, and [the post](https://x.com/mattt/status/2116159688052208052) that started it.
+- [Lore](https://github.com/EpicGames/lore) by Epic Games — the system doing the work, open source under MIT.
+- [Blood](https://github.com/anomalyco/blood) — the language.
 
 ## License
 
