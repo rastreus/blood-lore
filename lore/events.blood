@@ -469,14 +469,36 @@ priv fn readable(fd: i32, timeout_ms: Option<u32>) -> bool needs { Sys } fails {
 /// Blocks until the call ends and returns all non-control events, failing with `lore.Error` if
 /// `COMPLETE` carried an error.
 pub fn Pump.collect(move p: Pump) -> Vec<Event> needs { Sys } fails { Error } {
+    let Pump { ends } = move p
+    defer {
+        let _ = Sys.close(ends.read)
+        let _ = Sys.close(ends.write)
+    }
     let events: Vec<Event> = []
-    Pump.each(move p) { ev => events.push(ev.clone()) }?
+    let failure: Option<Error> = .None
+    let io_error: Option<Error> = .None
+    while true {
+        let event = try { next(ends.read)? } catch {
+            std.os.Errno { code } => {
+                io_error = .Some(internal_error("event pipe read failed (errno $code)"))
+                break
+            }
+        }
+        if event.tag == LORE_EVENT_END { break }
+        if event.tag == LORE_EVENT_COMPLETE {
+            failure = completion_error(event)
+        } else if event.tag != LORE_EVENT_LOG {
+            events.push(move event)
+        }
+    }
+    if move io_error is .Some(e) { fail e }
+    if move failure is .Some(e) { fail e }
     events
 }
 
 /// Blocks until the call ends, and gives back what it said before then. Kept for the Phase 0 spike;
 /// prefer `Pump.collect` or `Pump.each`.
-pub fn Pump.wait(move p: Pump) -> Vec<Event> needs { Sys } fails { Failure, std.os.Errno, std.Malformed } {
+pub fn Pump.wait(move p: Pump) -> Vec<Event> needs { Sys } fails { Failure, std.os.Errno } {
     let Pump { ends } = move p
     defer {
         let _ = Sys.close(ends.read)

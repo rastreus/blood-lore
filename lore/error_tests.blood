@@ -102,3 +102,25 @@ test "error Show formatting covers message, empty message, and trace" {
     let detailed = Error.with_trace(40, "Nothing staged", move trace)
     assert std.text.show(detailed) == "Lore error 40: Nothing staged\n    at src/commit.rs:42:7 (commit)\n    at src/api.rs:10:1"
 }
+
+test "Error.Category and Error.Kind stay consistent across arbitrary codes" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let code = t.int_span(-10, 220).to_i32()
+    let cat = Error.Category.from_code(code)
+    let kind = Error.Kind.from_code(code)
+    let err = Error.from_code(code, "probe")
+    assert err.kind == kind
+    assert err.kind != .PathIgnored
+    assert err.category() == cat
+    let expected: Error.Category = if code >= 3 && code <= 15 { .InvalidInput }
+        else if code >= 16 && code <= 27 { .Authentication }
+        else if code >= 28 && code <= 39 { .Connectivity }
+        else if code >= 40 && code <= 55 { .RepositoryState }
+        else if code >= 56 && code <= 63 { .AlreadyExists }
+        else if code >= 79 && code <= 99 { .NotFound }
+        else if code >= 110 && code <= 117 { .Configuration }
+        else if code >= 118 && code <= 125 { .ResourceLimit }
+        else if code >= 193 && code <= 200 { .Lifecycle }
+        else { .Other }
+    assert cat == expected
+}

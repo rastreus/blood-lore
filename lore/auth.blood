@@ -86,6 +86,7 @@ priv fn decode_token(text: str) -> Option<Token> {
 /// A user with a stored login gets a USER_TOKEN just before the USER_INFO that every user gets.
 priv fn decode_local_user(ev: Event, mut session: Option<(str, Session)>, mut users: Vec<User>) {
     if ev.tag == LORE_EVENT_AUTH_USER_TOKEN {
+        if ev.data.len() < 90 { return }
         let d = ev.data.view_of()
         session = .Some((event_text(ev, 0), Session {
             token: decode_token(event_text(ev, 2))

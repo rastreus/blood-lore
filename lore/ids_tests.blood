@@ -56,3 +56,39 @@ test "ContentAddress round-trips hash-context hex and rejects bad format" {
     let bad: Option<Error> = try { let _ = ContentAddress.from_hex(h)?; .None } catch { e => .Some(e) }
     assert bad is .Some(e) && e.kind == .InvalidArguments
 }
+
+test "IDs and ContentAddress hex round-trip across arbitrary bytes" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw32: [u8; 32] = [0; 32]
+    for i in 0..32 { raw32[i] = t.pick(256).to_u8() }
+    let raw16: [u8; 16] = [0; 16]
+    for i in 0..16 { raw16[i] = t.pick(256).to_u8() }
+
+    let rev = RevisionId.from_bytes(raw32)?
+    let rev_hex = rev.to_hex()
+    assert rev_hex.len() == 64
+    assert std.enc.is_lower_hex(rev_hex)
+    assert "$rev" == rev_hex
+    assert RevisionId.from_hex(rev_hex)? == rev
+    assert rev.bytes() == raw32
+
+    let br = BranchId.from_bytes(raw16)?
+    let br_hex = br.to_hex()
+    assert br_hex.len() == 32
+    assert std.enc.is_lower_hex(br_hex)
+    assert "$br" == br_hex
+    assert BranchId.from_hex(br_hex)? == br
+
+    let rp = RepositoryId.from_bytes(raw16)?
+    let rp_hex = rp.to_hex()
+    assert rp_hex.len() == 32
+    assert std.enc.is_lower_hex(rp_hex)
+    assert "$rp" == rp_hex
+    assert RepositoryId.from_hex(rp_hex)? == rp
+
+    let addr = ContentAddress { hash: raw32, context: raw16 }
+    let addr_hex = addr.to_hex()
+    assert addr_hex.len() == 97
+    assert "$addr" == addr_hex
+    assert ContentAddress.from_hex(addr_hex)? == addr
+}

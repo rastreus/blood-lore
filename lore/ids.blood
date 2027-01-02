@@ -34,20 +34,31 @@ priv fn decode_hex_fixed(hex: str, expected_bytes: u64, label: str) -> Vec<u8> f
     bytes
 }
 
-priv fn push_hex_bytes(mut s: str, bytes: [u8]) {
-    for b in bytes {
-        let hi = std.enc.hex_digit_lower((b >> 4).to_u64())
-        let lo = std.enc.hex_digit_lower((b & 15).to_u64())
-        let pair: [u8; 2] = [hi, lo]
-        let txt = std.text.from_utf8_slice(pair) ?? ""
-        s.push(txt)
+priv fn hex_bytes(bytes: [u8]) -> str {
+    let n = bytes.len()
+    if n == 0 { return "" }
+    if n <= 32 {
+        let out: [u8; 64] = [0; 64]
+        for i in 0..n {
+            let b = bytes[i]
+            let pos = i * 2
+            out[pos] = std.enc.hex_digit_lower((b >> 4).to_u64())
+            out[pos + 1] = std.enc.hex_digit_lower((b & 15).to_u64())
+        }
+        return std.text.from_utf8_slice(out[0..(n * 2)]) ?? ""
     }
+    let out: Vec<u8> = Vec.filled(n * 2, 0)
+    for i in 0..n {
+        let b = bytes[i]
+        let pos = i * 2
+        out[pos] = std.enc.hex_digit_lower((b >> 4).to_u64())
+        out[pos + 1] = std.enc.hex_digit_lower((b & 15).to_u64())
+    }
+    std.text.from_utf8_slice(out) ?? ""
 }
 
-priv fn hex_bytes(bytes: [u8]) -> str {
-    let s = ""
-    push_hex_bytes(mut s, bytes)
-    s
+priv fn push_hex_bytes(mut s: str, bytes: [u8]) {
+    s.push(hex_bytes(bytes))
 }
 
 /// A 256-bit hash identifying a revision.

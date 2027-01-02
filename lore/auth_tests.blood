@@ -61,3 +61,17 @@ test "login progress carries the page, code and poll times" {
     assert decode_login_progress(wait) == .Some(.Pending { elapsed_s: 1, next_poll_s: 5, remaining_s: 59 })
     assert decode_login_progress(blank_event(LORE_EVENT_AUTH_USER_INFO)).is_none()
 }
+
+test "decode_local_user ignores truncated AUTH_USER_TOKEN event safely" {
+    let ev = Event {
+        tag: LORE_EVENT_AUTH_USER_TOKEN
+        data: Vec.filled(32, 0)
+        texts: ["u1", "id", "tok", "alice"]
+        blobs: []
+        traces: []
+    }
+    let session: Option<(str, Session)> = .None
+    let users: Vec<User> = []
+    decode_local_user(ev, mut session, mut users)
+    assert session is .None && users.is_empty()
+}
